@@ -19,6 +19,8 @@ public class ModConfig {
 
   private boolean enableTMObtainMethodPatch = true;
 
+  private boolean enableTMCraftEventPatch = true;
+
   public ModConfig() {
     // Default constructor for GSON deserialization
   }

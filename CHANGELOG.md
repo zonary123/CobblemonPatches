@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.2.11] - 03-12-2026
+
+> **Important Notice**: Please test this update on a staging or test server before deploying it to a live production server.
+
+### Added
+
+- **Configurable TM Crafting Event Hook**: Added optional TM Machine crafting detection (bridged automatically to CobbleUtils/UltraQuests when installed) with a new `enableTMCraftEventPatch` toggle in `cobblemonpatches.json` so servers can disable it if desired.
+
+### Optimizations & Performance
+
+- **Massive Reduction in Event Bus Memory Pressure**: Cobblemon's internal event system no longer rebuilds temporary lists and iterators every time an event fires, eliminating gigabytes of garbage collection overhead—especially on servers with spawning addons or high player counts.
+- **Cached World Script Lookups**: World properties queried by Pokémon AI and player tick scripts are now cached per dimension instead of being rebuilt from scratch every tick, significantly reducing both CPU usage and memory churn.
+- **Faster & Lighter Spawning Condition Checks**: Streamlined biome, structure, marker, nearby block, and base block checks during wild Pokémon spawning to eliminate millions of short-lived iterators, lambdas, and duplicate block lists.
+
 ## [1.2.10] - 27-11-2026
 
 ### Optimizations & Performance

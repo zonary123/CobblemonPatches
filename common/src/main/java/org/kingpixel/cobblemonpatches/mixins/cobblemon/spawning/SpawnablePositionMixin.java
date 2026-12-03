@@ -4,10 +4,13 @@ import com.bedrockk.molang.runtime.MoLangRuntime;
 import com.bedrockk.molang.runtime.MoParams;
 import com.bedrockk.molang.runtime.struct.QueryStruct;
 import com.cobblemon.mod.common.api.molang.MoLangFunctions;
+import com.cobblemon.mod.common.api.spawning.detail.SpawnDetail;
+import com.cobblemon.mod.common.api.spawning.influence.SpawningInfluence;
 import com.cobblemon.mod.common.api.spawning.position.SpawnablePosition;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import java.util.HashMap;
+import java.util.List;
 import java.util.function.Function;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -116,5 +119,22 @@ public abstract class SpawnablePositionMixin {
       this.cobblemonPatches$lazyRuntime = runtime;
     }
     cir.setReturnValue(runtime);
+  }
+
+  /**
+   * Avoids allocating a capturing lambda, ArrayList iterator, and Boolean boxing on every
+   * SpawnDetail x SpawnablePosition preFilter evaluation.
+   */
+  @Inject(method = "preFilter", at = @At("HEAD"), cancellable = true)
+  private void cobblemonPatches$fastPreFilter(SpawnDetail detail, CallbackInfoReturnable<Boolean> cir) {
+    SpawnablePosition self = (SpawnablePosition) (Object) this;
+    List<SpawningInfluence> influences = self.getInfluences();
+    for (int i = 0; i < influences.size(); i++) {
+      if (!influences.get(i).affectSpawnable(detail, self)) {
+        cir.setReturnValue(false);
+        return;
+      }
+    }
+    cir.setReturnValue(self.getCause().affectSpawnable(detail, self));
   }
 }
