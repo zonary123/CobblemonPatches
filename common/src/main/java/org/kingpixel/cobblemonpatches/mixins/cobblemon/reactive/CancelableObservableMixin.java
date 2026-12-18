@@ -2,32 +2,30 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.reactive;
 
 import com.cobblemon.mod.common.api.events.Cancelable;
 import com.cobblemon.mod.common.api.reactive.CancelableObservable;
-import com.cobblemon.mod.common.api.reactive.EventObservable;
 import com.cobblemon.mod.common.api.reactive.ObservableSubscription;
-import org.kingpixel.cobblemonpatches.util.PrioritizedListSnapshot;
+import org.kingpixel.cobblemonpatches.util.ObservableSubscriptionsAccess;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.Overwrite;
 
 /**
- * Eliminates per-emit ArrayList, SingletonList, and Iterator allocations in CancelableObservable.emit()
- * while preserving early termination on canceled events and re-entrant snapshot semantics.
+ * Eliminates CallbackInfo, ArrayList, SingletonList, and Iterator allocations in
+ * CancelableObservable.emit() while preserving early termination on canceled events.
  */
 @Mixin(value = CancelableObservable.class, remap = false)
-public abstract class CancelableObservableMixin<T extends Cancelable> extends EventObservable<T> {
+public abstract class CancelableObservableMixin<T extends Cancelable> {
 
+  /**
+   * @author CobblemonPatches
+   * @reason Zero-allocation replacement for CancelableObservable.emit() avoiding CallbackInfo and
+   *         per-emit collection copies on cancelable event dispatches.
+   */
+  @Overwrite
   @SuppressWarnings("unchecked")
-  @Inject(
-      method = "emit([Lcom/cobblemon/mod/common/api/events/Cancelable;)V",
-      at = @At("HEAD"),
-      cancellable = true
-  )
-  private void cobblemonPatches$zeroAllocCancelableEmit(T[] values, CallbackInfo ci) {
-    Object[] snapshot = ((PrioritizedListSnapshot) this.getSubscriptions()).cobblemonPatches$getSnapshot();
+  public void emit(T... values) {
+    ObservableSubscriptionsAccess access = (ObservableSubscriptionsAccess) this;
+    Object[] snapshot = access.cobblemonPatches$getSubscriptionSnapshot();
     int subCount = snapshot.length;
     if (subCount == 0) {
-      ci.cancel();
       return;
     }
 
@@ -40,10 +38,9 @@ public abstract class CancelableObservableMixin<T extends Cancelable> extends Ev
         }
       }
       if (i + 1 < values.length) {
-        snapshot = ((PrioritizedListSnapshot) this.getSubscriptions()).cobblemonPatches$getSnapshot();
+        snapshot = access.cobblemonPatches$getSubscriptionSnapshot();
         subCount = snapshot.length;
       }
     }
-    ci.cancel();
   }
 }

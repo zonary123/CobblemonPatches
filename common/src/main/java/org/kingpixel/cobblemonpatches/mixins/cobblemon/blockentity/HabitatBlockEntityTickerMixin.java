@@ -7,31 +7,24 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
 /**
- * Optimizes HabitatBlockEntity ticking by throttling ActivatedHabitatSpawning activations
- * from every tick (20 Hz) to once every 20 ticks (1 Hz), distributed uniformly across ticks
- * based on the block's coordinate hash, and skipping activations when no alive non-spectator
- * player is within range.
+ * Optimizes {@link HabitatBlockEntity} ticking by fast-skipping full or empty habitats and
+ * throttling continuous 100%-chance ({@code chance >= 1.0f}) {@link ActivatedHabitatSpawning}
+ * activations from 20 Hz to 1 Hz (staggered by coordinate hash) while preserving exact vanilla
+ * probabilities for {@code chance < 1.0f}, spectators, and force-loaded chunks.
  */
 @Mixin(value = HabitatBlockEntity.class, remap = false)
 public abstract class HabitatBlockEntityTickerMixin {
-
-  @Unique
-  private static final double MIN_PLAYER_ACTIVATION_RANGE = 64.0;
-
-  @Unique
-  private static final double PLAYER_RANGE_BUFFER = 48.0;
 
   private HabitatBlockEntityTickerMixin() {
   }
 
   /**
-   * Throttles the continuous TICK trigger activation of habitat blocks to 1 Hz,
-   * staggered uniformly by coordinate hash to avoid tick spikes, and skips spawning
-   * work when no players are nearby (e.g. spawn chunks or force-loaded areas).
+   * Skips activation work when the habitat has no spawn details or is already at its spawn cap,
+   * and staggers guaranteed per-tick activations ({@code chance >= 1.0f}) to 1 Hz so invalid or
+   * continuous habitats cannot spam zone generation at 20 Hz.
    */
   @WrapOperation(
       method = "TICKER$lambda$0",
@@ -47,12 +40,17 @@ public abstract class HabitatBlockEntityTickerMixin {
       BlockPos pos,
       Operation<Void> original
   ) {
-    if (Math.floorMod(world.getGameTime() + pos.hashCode(), 20L) != 0L) {
+    HabitatBlockEntity habitat = instance.getHabitatBlockEntity();
+    if (habitat.getSpawnDetails().isEmpty()) {
       return;
     }
 
-    double activationRange = Math.max(MIN_PLAYER_ACTIVATION_RANGE, instance.getSpawnRange() + PLAYER_RANGE_BUFFER);
-    if (!world.hasNearbyAlivePlayer(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, activationRange)) {
+    int maxSpawns = instance.getMaxSpawns();
+    if (maxSpawns != -1 && habitat.getSpawnedEntityIDs().size() >= maxSpawns) {
+      return;
+    }
+
+    if (instance.getChance() >= 1.0f && Math.floorMod(world.getGameTime() + pos.hashCode(), 20L) != 0L) {
       return;
     }
 

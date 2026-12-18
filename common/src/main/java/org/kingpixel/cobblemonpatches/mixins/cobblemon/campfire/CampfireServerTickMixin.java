@@ -2,56 +2,63 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.campfire;
 
 import com.cobblemon.mod.common.block.campfirepot.CampfireBlock;
 import com.cobblemon.mod.common.block.entity.CampfireBlockEntity;
-import org.kingpixel.cobblemonpatches.PatchesUtil;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
 import java.util.Objects;
 import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import org.kingpixel.cobblemonpatches.PatchesUtil;
+import org.kingpixel.cobblemonpatches.util.CacheLifecycle;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Optimizes CampfireBlockEntity.Companion.serverTick to avoid expensive per-tick
- * recipe lookups (~1000ms in Spark profiling). Caches recipe existence per entity
- * and only allows full recipe lookup when items change.
+ * Optimizes CampfireBlockEntity.Companion.serverTick to avoid expensive per-tick recipe lookups
+ * while keeping full correctness across lid toggles, DataComponent changes, chunk reloads, and
+ * datapack reloads.
  */
-@Mixin(targets = "com.cobblemon.mod.common.block.entity.CampfireBlockEntity$Companion", remap = false)
+@Mixin(value = CampfireBlockEntity.Companion.class, remap = false)
 public abstract class CampfireServerTickMixin {
 
   /**
-   * Cache per campfire entity.
-   * Key: CampfireBlockEntity
-   * Value: Object array where:
-   * <ul>
-   *   <li>[0] is the fingerprint (Long) of the current inventory</li>
-   *   <li>[1] indicates if it has a recipe (Boolean.TRUE or null)</li>
-   * </ul>
+   * Main-thread cache per campfire entity.
+   * Value array: [0] = Long fingerprint (items, counts, components, lid state),
+   * [1] = Boolean.TRUE if a recipe is active, else null.
    */
   @Unique
   private static final WeakHashMap<CampfireBlockEntity, Object[]> RECIPE_CACHE = new WeakHashMap<>();
 
-  /**
-   * Optimizes the serverTick execution by bypassing expensive recipe lookups and checking
-   * if the items have changed before proceeding with cooking evaluations.
-   *
-   * @param world  The world in which the campfire resides
-   * @param pos    The position of the campfire block
-   * @param state  The current block state
-   * @param entity The campfire block entity
-   * @param ci     The callback info to cancel the original execution if optimized
-   */
+  @Unique
+  private static int cobblemonPatches$lastReloadGeneration = -1;
+
+  static {
+    CacheLifecycle.registerServerStopHook(() -> {
+      RECIPE_CACHE.clear();
+      cobblemonPatches$lastReloadGeneration = -1;
+    });
+  }
+
   @Inject(method = "serverTick", at = @At("HEAD"), cancellable = true)
-  private void cobblemonPatches$optimizeServerTick(Level world, BlockPos pos, BlockState state,
-                                                   CampfireBlockEntity entity, CallbackInfo ci) {
+  private void cobblemonPatches$optimizeServerTick(
+      Level world,
+      BlockPos pos,
+      BlockState state,
+      CampfireBlockEntity entity,
+      CallbackInfo ci
+  ) {
     if (world.isClientSide) {
       ci.cancel();
       return;
+    }
+
+    int generation = CacheLifecycle.getBerryReloadGeneration();
+    if (generation != cobblemonPatches$lastReloadGeneration) {
+      RECIPE_CACHE.clear();
+      cobblemonPatches$lastReloadGeneration = generation;
     }
 
     CampfireBlockEntityAccessor accessor = (CampfireBlockEntityAccessor) (Object) entity;
@@ -59,31 +66,26 @@ public abstract class CampfireServerTickMixin {
       PatchesUtil.LOGGER.error("CampfireBlockEntityAccessor is null for entity at {} in world {}", pos, world);
       return;
     }
+
+    boolean lidClosed = state.getValue(CampfireBlock.Companion.getLID());
     int progress = accessor.cobblemonPatches$getCookingProgress();
     int totalTime = accessor.cobblemonPatches$getCookingTotalTime();
 
-    if (progress > 0 && progress + 2 < totalTime) {
-      long fingerprint = cobblemonPatches$computeFingerprint(entity);
+    if (lidClosed && progress > 0 && progress + 2 < totalTime) {
+      long fingerprint = cobblemonPatches$computeFingerprint(entity, true);
       Object[] cached = RECIPE_CACHE.get(entity);
 
-      if (cached != null && (long) cached[0] != fingerprint) {
+      if (cached == null || (long) cached[0] != fingerprint || cached[1] != Boolean.TRUE) {
         return;
       }
 
-      boolean lidClosed = entity.getBlockState().getValue(CampfireBlock.Companion.getLID());
-      if (!lidClosed) {
-        accessor.cobblemonPatches$setCookingProgress(0);
-        world.setBlock(pos, state.setValue(CampfireBlock.Companion.getCOOKING(), false), 3);
-        entity.setChanged();
-      } else {
-        accessor.cobblemonPatches$setCookingProgress(progress + 2);
-      }
+      accessor.cobblemonPatches$setCookingProgress(progress + 2);
       ci.cancel();
       return;
     }
 
     if (progress == 0) {
-      long fingerprint = cobblemonPatches$computeFingerprint(entity);
+      long fingerprint = cobblemonPatches$computeFingerprint(entity, lidClosed);
       Object[] cached = RECIPE_CACHE.get(entity);
       if (cached != null && (long) cached[0] == fingerprint && cached[1] == null) {
         ci.cancel();
@@ -92,26 +94,26 @@ public abstract class CampfireServerTickMixin {
     }
   }
 
-  /**
-   * Caches the recipe status and inventory fingerprint after serverTick execution.
-   *
-   * @param world  The world in which the campfire resides
-   * @param pos    The position of the campfire block
-   * @param state  The current block state
-   * @param entity The campfire block entity
-   * @param ci     The callback info
-   */
-  @Inject(method = "serverTick", at = @At("TAIL"))
-  private void cobblemonPatches$cacheAfterTick(Level world, BlockPos pos, BlockState state,
-                                               CampfireBlockEntity entity, CallbackInfo ci) {
-    if (world.isClientSide) return;
+  @Inject(method = "serverTick", at = @At("RETURN"))
+  private void cobblemonPatches$cacheAfterTick(
+      Level world,
+      BlockPos pos,
+      BlockState state,
+      CampfireBlockEntity entity,
+      CallbackInfo ci
+  ) {
+    if (world.isClientSide) {
+      return;
+    }
 
     CampfireBlockEntityAccessor accessor = (CampfireBlockEntityAccessor) (Object) entity;
     if (Objects.isNull(accessor)) {
       PatchesUtil.LOGGER.error("CampfireBlockEntityAccessor is null for entity at {} in world {}", pos, world);
       return;
     }
-    long fingerprint = cobblemonPatches$computeFingerprint(entity);
+
+    boolean lidClosed = entity.getBlockState().getValue(CampfireBlock.Companion.getLID());
+    long fingerprint = cobblemonPatches$computeFingerprint(entity, lidClosed);
     int currentProgress = accessor.cobblemonPatches$getCookingProgress();
     boolean hasRecipe = currentProgress > 0;
 
@@ -126,23 +128,19 @@ public abstract class CampfireServerTickMixin {
     RECIPE_CACHE.put(entity, new Object[]{fingerprint, hasRecipe ? Boolean.TRUE : null});
   }
 
-  /**
-   * Computes a unique inventory fingerprint based on the items and stack counts
-   * inside the campfire's container.
-   *
-   * @param entity The campfire block entity to compute the fingerprint for
-   * @return A fingerprint hash representing the current inventory contents
-   */
   @Unique
-  private static long cobblemonPatches$computeFingerprint(CampfireBlockEntity entity) {
-    long hash = 1;
+  private static long cobblemonPatches$computeFingerprint(CampfireBlockEntity entity, boolean lidClosed) {
+    long hash = lidClosed ? 17L : 31L;
     int size = entity.getContainerSize();
     for (int i = 0; i < size; i++) {
       ItemStack stack = entity.getItem(i);
       if (stack.isEmpty()) {
-        hash = hash * 31;
+        hash = hash * 31L;
       } else {
-        hash = hash * 31 + System.identityHashCode(stack.getItem()) * 37L + stack.getCount();
+        long itemHash = System.identityHashCode(stack.getItem()) * 37L
+            + stack.getCount() * 13L
+            + stack.getComponentsPatch().hashCode();
+        hash = hash * 31L + itemHash;
       }
     }
     return hash;

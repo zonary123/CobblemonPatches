@@ -8,66 +8,56 @@ import org.kingpixel.cobblemonpatches.PatchesUtil;
 import org.spongepowered.asm.mixin.Mixin;
 
 /**
- * Mixin targeting {@code net.minecraft.server.world.ServerWorld$ServerEntityHandler}
- * to guarantee that entity tracking start and stop callbacks are dispatched on the main server thread,
- * preventing race conditions during asynchronous chunk/entity operations.
+ * Mixin targeting {@code net.minecraft.server.level.ServerLevel$EntityCallbacks}
+ * to guarantee that entity tracking start and stop callbacks run on the main server thread,
+ * preventing race conditions or re-adding already-removed entities after deferred execution.
  */
 @Mixin(
-  targets = {"net.minecraft.server.level.ServerLevel$EntityCallbacks"}
+    targets = {"net.minecraft.server.level.ServerLevel$EntityCallbacks"}
 )
 public abstract class EntityCallBackMixin {
 
-  /**
-   * Guards entity tracking start operations, redirecting execution to the main server thread if called asynchronously.
-   *
-   * @param entity   the entity being tracked
-   * @param original the wrapped original method operation
-   */
   @WrapMethod(
-    method = "onTrackingStart(Lnet/minecraft/world/entity/Entity;)V"
+      method = "onTrackingStart(Lnet/minecraft/world/entity/Entity;)V"
   )
   private void guardOnTrackingStart(Entity entity, Operation<?> original) {
     PatchesUtil.catchOp("entity register");
 
     if (entity == null) {
-      original.call(null);
+      original.call((Object) null);
       return;
     }
 
-    final Entity finalEntity = entity;
-    final Operation<?> finalOriginal = original;
-
-    MinecraftServer server = finalEntity.getServer();
-    if (server != null && !server.isSameThread()) {
-      server.execute(() -> finalOriginal.call(finalEntity));
+    MinecraftServer server = entity.getServer();
+    if (server != null && server.isRunning() && !server.isSameThread()) {
+      server.execute(() -> {
+        if (!entity.isRemoved()) {
+          original.call(entity);
+        }
+      });
     } else {
       original.call(entity);
     }
   }
 
-  /**
-   * Guards entity tracking stop operations, redirecting execution to the main server thread if called asynchronously.
-   *
-   * @param entity   the entity being untracked
-   * @param original the wrapped original method operation
-   */
   @WrapMethod(
-    method = "onTrackingEnd(Lnet/minecraft/world/entity/Entity;)V"
+      method = "onTrackingEnd(Lnet/minecraft/world/entity/Entity;)V"
   )
   private void guardOnTrackingEnd(Entity entity, Operation<?> original) {
     PatchesUtil.catchOp("entity unregister");
 
     if (entity == null) {
-      original.call(null);
+      original.call((Object) null);
       return;
     }
 
-    final Entity finalEntity = entity;
-    final Operation<?> finalOriginal = original;
-
-    MinecraftServer server = finalEntity.getServer();
-    if (server != null && !server.isSameThread()) {
-      server.execute(() -> finalOriginal.call(finalEntity));
+    MinecraftServer server = entity.getServer();
+    if (server != null && server.isRunning() && !server.isSameThread()) {
+      server.execute(() -> {
+        if (server.isRunning()) {
+          original.call(entity);
+        }
+      });
     } else {
       original.call(entity);
     }

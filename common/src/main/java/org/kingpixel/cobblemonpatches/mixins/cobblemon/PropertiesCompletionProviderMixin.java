@@ -110,12 +110,13 @@ public abstract class PropertiesCompletionProviderMixin {
     }
 
     int lastCommaIndex = currentValue.lastIndexOf(',');
-    Set<String> chosenMoves = extractChosenMoves(currentValue, lastCommaIndex);
-
-    if (chosenMoves.size() >= 4) {
+    int chosenSlotCount = countChosenSlots(currentValue, lastCommaIndex);
+    if (chosenSlotCount >= 4) {
       cir.setReturnValue(builder.buildFuture());
       return;
     }
+
+    Set<String> chosenMoves = extractChosenMoves(currentValue, lastCommaIndex);
 
     String currentMovePrefix = lastCommaIndex != -1
         ? currentValue.substring(lastCommaIndex + 1)
@@ -123,6 +124,26 @@ public abstract class PropertiesCompletionProviderMixin {
 
     suggestAvailableMoves(moveNames, chosenMoves, currentMovePrefix, builder);
     cir.setReturnValue(builder.buildFuture());
+  }
+
+  @Unique
+  private static int countChosenSlots(String currentValue, int lastCommaIndex) {
+    if (lastCommaIndex == -1) {
+      return 0;
+    }
+    int count = 0;
+    int start = 0;
+    while (start < lastCommaIndex) {
+      int nextComma = currentValue.indexOf(',', start);
+      if (nextComma == -1 || nextComma > lastCommaIndex) {
+        nextComma = lastCommaIndex;
+      }
+      if (!currentValue.substring(start, nextComma).trim().isEmpty()) {
+        count++;
+      }
+      start = nextComma + 1;
+    }
+    return count;
   }
 
   /**
@@ -176,7 +197,9 @@ public abstract class PropertiesCompletionProviderMixin {
     for (String move : moveNames) {
       String moveLower = move.toLowerCase(Locale.ROOT);
       if ((!hasChosen || !chosenMoves.contains(moveLower)) && moveLower.startsWith(currentMovePrefixLower)) {
-        String after = move.substring(prefixLength);
+        String after = prefixLength <= move.length()
+            ? move.substring(prefixLength)
+            : moveLower.substring(Math.min(currentMovePrefixLower.length(), moveLower.length()));
         builder.suggest(remaining + after);
       }
     }

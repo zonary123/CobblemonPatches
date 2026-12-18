@@ -100,8 +100,8 @@ PC and Party storage operations frequently create intermediate Java streams and 
 | Mixin Class | Optimization Target | Impact |
 | :--- | :--- | :--- |
 | `CobblemonAgingDespawnerMixin` | Wild Pokémon despawns | Prevents entity accumulation in loaded chunks. |
-| `PokemonEntityMixin` | Entity state & AI ticking | Defers off-screen cosmetic animations and sounds. |
-| `NPCEntityMixin` | Trainer NPC textures & AI | Asynchronously pre-caches skins, avoiding client render stutter. |
+| `PokemonEntityMixin` | Entity lifecycle & safety | Safely defers despawn removals and blocks orphaned/disconnect held-item duplication. |
+| `NPCEntityMixin` | Trainer NPC skins | Asynchronously downloads and caches NPC player skins without blocking the server tick thread. |
 | `EmptyPokeballEntityMixin` | Empty Poké Ball projectiles | Cleans up stuck projectile entities immediately. |
 
 ### Block Entities & Multi-Blocks
@@ -126,7 +126,7 @@ PC and Party storage operations frequently create intermediate Java streams and 
 
 Vanilla Cobblemon includes Type Gem Core and Cluster blocks that grow over time:
 - In unpatched environments, `TypeGemCoreBlock` random ticks can trigger heavy neighbor block queries that stall server ticks.
-- `TypeGemClusterBlockMixin` and `TypeGemCoreBlockMixin` optimize growth checks:
+- `TypeGemCoreBlockMixin` optimizes growth checks:
   - Validates supporting face attachments cleanly.
   - Implements lightweight state flags, ensuring normal gem crystal growth without server lag.
 
@@ -163,6 +163,21 @@ Profiling benchmarks conducted on a dedicated 60-player survival server:
 | `battleInactivityTimeoutSeconds` | `Integer` | `120` | Battle watchdog timeout in seconds. Set to `0` or `-1` to disable the timeout completely. |
 | `battleInactivityTimeoutMessage` | `String` | `"&cBattle timed out due to inactivity."` | Broadcast chat message sent when a battle times out due to inactivity. Supports color codes (`&`, `§`, hex). |
 | `autosaveStoresPerTick` | `Integer` | `2` | Number of dirty Pokémon stores (party/PC) to serialize per tick to eliminate autosave lag spikes. |
+| `enableTMObtainMethodPatch` | `Boolean` | `true` | Enforces Cobblemon TM obtain method rules and dynamic conditional TM visibility. |
+| `enableTMCraftEventPatch` | `Boolean` | `true` | Emits TM crafting events to CobbleUtils/UltraQuests when installed. |
+| `enableDupePatches` | `Boolean` | `true` | Master switch for all configurable anti-dupe patches below. Set to `false` to disable all of them at once. |
+| `enableTMMachineMenuDupeFix` | `Boolean` | `true` | Enforces distance, dimension, and block entity validation on open TM Machine menus. |
+| `enablePokemonHeldItemDupeFix` | `Boolean` | `true` | Prevents held/cosmetic item duplication from orphaned or stale-store Pokémon entities on disconnect/reconnect. |
+| `enableGravityBlockDupeFix` | `Boolean` | `true` | Prevents End Portal gravity block duplication (sand, gravel, concrete powder, anvils, dragon eggs). |
+| `enableTripwireDupeFix` | `Boolean` | `true` | Prevents string dupers and tripwire hook dupers (`MC-59471` / `MC-129055`). |
+| `enablePistonDupeFix` | `Boolean` | `true` | Prevents piston duplication exploits (TNT, carpet, rail, and coral fan dupers). |
+| `enableHopperDupeFix` | `Boolean` | `true` | Prevents hoppers from loading/transferring across unloaded chunks or picking up already-removed item entities. |
+| `enableDispenserDupeFix` | `Boolean` | `true` | Prevents dispensers, droppers, and crafters from acting across unloaded chunks or after being destroyed mid-action. |
+| `enableEntityInventoryDupeFix` | `Boolean` | `true` | Clears donkey/mule/llama inventory on death drop and enforces same-dimension entity container checks. |
+| `enableInventoryPacketDupeFix` | `Boolean` | `true` | Blocks inventory clicks, drops, offhand swaps, and pick-item packets from dead/dying/disconnected players. |
+| `enableBookBanFix` | `Boolean` | `true` | Limits UTF-8 byte sizes on edited books to block book-ban kicks and chunk/playerdata save bloat. |
+
+> **Note:** Setting `enableDupePatches` or an individual anti-dupe flag to `false` skips applying the corresponding Mixin at server startup via `CobblemonPatchesMixinPlugin`, ensuring clean compatibility with third-party anti-dupe mods (such as PandaAntiDupe). Changes to anti-dupe toggles take full effect after a server restart.
 
 ---
 
@@ -174,6 +189,19 @@ Profiling benchmarks conducted on a dedicated 60-player survival server:
   "debug": false,
   "battleInactivityTimeoutSeconds": 120,
   "battleInactivityTimeoutMessage": "&cBattle timed out due to inactivity.",
-  "autosaveStoresPerTick": 2
+  "autosaveStoresPerTick": 2,
+  "enableTMObtainMethodPatch": true,
+  "enableTMCraftEventPatch": true,
+  "enableDupePatches": true,
+  "enableTMMachineMenuDupeFix": true,
+  "enablePokemonHeldItemDupeFix": true,
+  "enableGravityBlockDupeFix": true,
+  "enableTripwireDupeFix": true,
+  "enablePistonDupeFix": true,
+  "enableHopperDupeFix": true,
+  "enableDispenserDupeFix": true,
+  "enableEntityInventoryDupeFix": true,
+  "enableInventoryPacketDupeFix": true,
+  "enableBookBanFix": true
 }
 ```

@@ -126,7 +126,7 @@ PC and Party storage operations frequently create intermediate Java streams and 
 
 Vanilla Cobblemon includes Type Gem Core and Cluster blocks that grow over time:
 - In unpatched environments, `TypeGemCoreBlock` random ticks can trigger heavy neighbor block queries that stall server ticks.
-- `TypeGemClusterBlockMixin` and `TypeGemCoreBlockMixin` optimize growth checks:
+- `TypeGemCoreBlockMixin` optimizes growth checks:
   - Validates supporting face attachments cleanly.
   - Implements lightweight state flags, ensuring normal gem crystal growth without server lag.
 

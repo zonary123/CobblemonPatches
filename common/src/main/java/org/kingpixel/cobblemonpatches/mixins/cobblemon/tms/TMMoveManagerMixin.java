@@ -14,7 +14,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -22,8 +21,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * Patches {@link TMMoveManager} to enforce and optimize {@code obtainMethods}:
  * <ul>
  *   <li>Replaces the O(N) full-TM scan in {@code getLearnableTMsFromPokemon} with O(1) indexed
- *       move lookups restricted to {@code cobblemon:unlockable} TMs.</li>
- *   <li>Validates predicate-only custom {@code obtainMethods} in {@code learn()} with an O(1) fast-path.</li>
+ *       move lookups restricted to gameplay-unlockable TMs ({@code cobblemon:unlockable} and
+ *       {@code cobblemon:default}).</li>
+ *   <li>Leaves direct {@code learn()} calls (such as {@code /technicalmachine unlock} and MoLang)
+ *       intact so explicit unlocks are never silently dropped.</li>
  *   <li>Includes dynamically matched passive TMs in non-incremental client syncs without mutating
  *       persistent player data or copying sets unnecessarily.</li>
  * </ul>
@@ -51,16 +52,6 @@ public abstract class TMMoveManagerMixin {
       return;
     }
     cir.setReturnValue(TMObtainMethodUtils.getGameplayUnlockableTMsForPokemon(pokemon));
-  }
-
-  @ModifyVariable(method = "learn", at = @At("HEAD"), argsOnly = true)
-  private Collection<ResourceLocation> cobblemonPatches$filterEligibleDirectUnlocks(
-    Collection<ResourceLocation> tmIds
-  ) {
-    if (!TMObtainMethodUtils.isPatchEnabled()) {
-      return tmIds;
-    }
-    return TMObtainMethodUtils.filterEligibleDirectUnlocks(tmIds, this.uuid);
   }
 
   @Inject(

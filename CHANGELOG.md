@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.2.12] - 18-12-2026
+
+> **Important Notice**: Please test this update on a staging or test server before deploying it to a live production server.
+
+### Added
+
+- **Configurable Minecraft 1.21.1 Anti-Dupe Protections**: Added toggleable server-side protections in `cobblemonpatches.json` (with an `enableDupePatches` master switch and safe compatibility alongside other anti-dupe mods like PandaAntiDupe) covering End Portal gravity blocks, tripwire/string dupers, piston dupers, hoppers, dispensers/droppers/crafters, mount inventories, death-tick item drops, and oversized book payloads.
+
+### Fixed
+
+- **Pokémon Visuals, Battles & Disconnects**: Fixed the visual Pokémon transformation glitch, restored vanilla NPC battle behavior, fixed multi-wild battles fleeing early and mid-battle capture interruptions, protected shoulder-mounted Pokémon and dimension changes, and prevented held or cosmetic item duplication on reconnect.
+- **Spawning, Habitats & Honey-Slathered Logs**: Restored ocean and waterlogged submerged spawns, preserved full Habitat Block ranges and spawn rates (including for spectators and force-loaded chunks), cleared broken Habitat Blocks immediately, and fixed honey-slathered Saccharine Log boosts persisting after breaking.
+- **Type Gems, Cooking Pots & Fossils**: Prevented Type Gem clusters from growing endlessly without a Core or duplicating rare gems, fixed Cooking Pot lid/hopper automation and full-output handling, and preserved item enchantments in Fossil Machines.
+- **TMs, Autosave & Server Stability**: Fixed the "Register All TMs" advancement and admin TM unlock commands, hardened physical TM Machine menus and crafting credit, made Party + PC autosaves safer against rollbacks, fixed automation blocks at world height limits, prevented invalid scoreboard team removals from kicking vanilla clients, hardened NPC skin downloads, and stopped broken config files from being overwritten.
+
+### Changed
+
+- **Lower Memory & Server Load**: Reduced temporary memory usage and tick overhead across wild Pokémon spawning, event handling, Pokémon movement, biome/structure lookups, and behaviour scripts while removing risky low-impact tweaks.
+
 ## [1.2.11] - 03-12-2026
 
 > **Important Notice**: Please test this update on a staging or test server before deploying it to a live production server.

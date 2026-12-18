@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -47,7 +46,6 @@ public interface AreaSpawnablePositionResolverMixin {
     boolean hasNearbyEntities = nearbyEntities != null && !nearbyEntities.isEmpty();
     double minDist = Cobblemon.INSTANCE.getConfig().getMinimumDistanceBetweenEntities();
     double minDistSq = minDist * minDist;
-    Entity causeEntity = zone.getCause().getEntity();
 
     List<SpawningInfluence> spawnerInfluences = spawner.getInfluences();
     boolean hasInfluences = spawnerInfluences != null && !spawnerInfluences.isEmpty();
@@ -60,7 +58,7 @@ public interface AreaSpawnablePositionResolverMixin {
     for (int x = baseX; x < maxX; x++) {
       for (int y = baseY; y < maxY; y++) {
         for (int z = baseZ; z < maxZ; z++) {
-          if (hasNearbyEntities && cobblemonPatches$isTooCloseToEntity(nearbyEntities, x, y, z, minDistSq, causeEntity)) {
+          if (hasNearbyEntities && cobblemonPatches$isTooCloseToEntity(nearbyEntities, x, y, z, minDistSq)) {
             continue;
           }
 
@@ -110,8 +108,7 @@ public interface AreaSpawnablePositionResolverMixin {
       int x,
       int y,
       int z,
-      double minDistSq,
-      Entity causeEntity
+      double minDistSq
   ) {
     for (int i = 0; i < nearbyEntities.size(); i++) {
       Vec3 entPos = nearbyEntities.get(i);
@@ -119,7 +116,7 @@ public interface AreaSpawnablePositionResolverMixin {
       double dy = entPos.y - y;
       double dz = entPos.z - z;
       double distSq = dx * dx + dy * dy + dz * dz;
-      if (distSq < minDistSq && (causeEntity == null || !causeEntity.position().closerThan(entPos, 0.001))) {
+      if (distSq < minDistSq) {
         return true;
       }
     }

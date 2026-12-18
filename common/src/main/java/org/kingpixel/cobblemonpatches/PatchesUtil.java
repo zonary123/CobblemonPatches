@@ -1,5 +1,6 @@
 package org.kingpixel.cobblemonpatches;
 
+import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,7 +22,8 @@ public class PatchesUtil {
    * @param reason the descriptive context or operation identifier being checked
    */
   public static void catchOp(String reason) {
-    if (CobblemonPatches.server != null && !CobblemonPatches.server.isSameThread()) {
+    MinecraftServer current = CobblemonPatches.server;
+    if (current != null && !current.isSameThread()) {
       LOGGER.error(
         "Thread {} failed main thread check: {}",
         Thread.currentThread().getName(),

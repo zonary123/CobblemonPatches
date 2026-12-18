@@ -5,6 +5,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -43,19 +44,23 @@ public abstract class PlayerPartyStoreMixin {
     }
 
     if (!shoulderTag.contains("Pokemon", Tag.TAG_COMPOUND)) {
-      purgeShoulder(player, isLeft);
+      cobblemonPatches$purgeShoulder(player, isLeft);
       cir.setReturnValue(true);
       return;
     }
 
     CompoundTag pokemonTag = shoulderTag.getCompound("Pokemon");
-    if (!pokemonTag.hasUUID("UUID")) {
-      purgeShoulder(player, isLeft);
+    boolean missingUuid = !pokemonTag.hasUUID("UUID");
+    boolean missingStateId = !pokemonTag.contains("State", Tag.TAG_COMPOUND)
+        || !pokemonTag.getCompound("State").hasUUID("StateId");
+    if (missingUuid || missingStateId) {
+      cobblemonPatches$purgeShoulder(player, isLeft);
       cir.setReturnValue(true);
     }
   }
 
-  private void purgeShoulder(ServerPlayer player, boolean isLeft) {
+  @Unique
+  private void cobblemonPatches$purgeShoulder(ServerPlayer player, boolean isLeft) {
     if (isLeft) {
       player.setShoulderEntityLeft(new CompoundTag());
     } else {

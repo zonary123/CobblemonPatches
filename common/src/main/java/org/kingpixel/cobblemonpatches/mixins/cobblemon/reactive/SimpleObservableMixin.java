@@ -3,32 +3,40 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.reactive;
 import com.cobblemon.mod.common.api.PrioritizedList;
 import com.cobblemon.mod.common.api.reactive.ObservableSubscription;
 import com.cobblemon.mod.common.api.reactive.SimpleObservable;
+import org.kingpixel.cobblemonpatches.util.ObservableSubscriptionsAccess;
 import org.kingpixel.cobblemonpatches.util.PrioritizedListSnapshot;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Eliminates per-emit ArrayList, SingletonList, and Iterator allocations in SimpleObservable.emit()
- * by iterating the copy-on-write snapshot array maintained on PrioritizedList.
+ * Eliminates CallbackInfo, ArrayList, SingletonList, and Iterator allocations in
+ * SimpleObservable.emit() by iterating the copy-on-write snapshot array maintained on PrioritizedList.
  */
 @Mixin(value = SimpleObservable.class, remap = false)
-public abstract class SimpleObservableMixin<T> {
+public abstract class SimpleObservableMixin<T> implements ObservableSubscriptionsAccess {
 
   @Shadow
   @Final
   private PrioritizedList<ObservableSubscription<T>> subscriptions;
 
+  @Override
+  public Object[] cobblemonPatches$getSubscriptionSnapshot() {
+    return ((PrioritizedListSnapshot) this.subscriptions).cobblemonPatches$getSnapshot();
+  }
+
+  /**
+   * @author CobblemonPatches
+   * @reason Zero-allocation replacement for SimpleObservable.emit() avoiding CallbackInfo and
+   *         per-emit collection copies on every Cobblemon event dispatch.
+   */
+  @Overwrite
   @SuppressWarnings("unchecked")
-  @Inject(method = "emit", at = @At("HEAD"), cancellable = true)
-  private void cobblemonPatches$zeroAllocEmit(T[] values, CallbackInfo ci) {
-    Object[] snapshot = ((PrioritizedListSnapshot) this.subscriptions).cobblemonPatches$getSnapshot();
+  public void emit(T... values) {
+    Object[] snapshot = cobblemonPatches$getSubscriptionSnapshot();
     int subCount = snapshot.length;
     if (subCount == 0) {
-      ci.cancel();
       return;
     }
 
@@ -38,10 +46,9 @@ public abstract class SimpleObservableMixin<T> {
         ((ObservableSubscription<T>) snapshot[j]).handle(value);
       }
       if (i + 1 < values.length) {
-        snapshot = ((PrioritizedListSnapshot) this.subscriptions).cobblemonPatches$getSnapshot();
+        snapshot = cobblemonPatches$getSubscriptionSnapshot();
         subCount = snapshot.length;
       }
     }
-    ci.cancel();
   }
 }

@@ -5,6 +5,7 @@ import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.RegistryOps;
+import net.minecraft.server.MinecraftServer;
 
 /**
  * Utility class providing cached {@link DynamicOps} backed by the current server's {@link RegistryAccess}.
@@ -12,7 +13,7 @@ import net.minecraft.resources.RegistryOps;
  */
 public class OpsUtil {
 
-  private static DynamicOps<Tag> ops;
+  private static volatile DynamicOps<Tag> ops;
 
   private OpsUtil() {
   }
@@ -23,17 +24,24 @@ public class OpsUtil {
    * @return the cached DynamicOps instance, or NbtOps.INSTANCE if unavailable
    */
   public static DynamicOps<Tag> getOps() {
-    if (ops == null && CobblemonPatches.server != null) {
+    DynamicOps<Tag> current = ops;
+    if (current != null) {
+      return current;
+    }
+    MinecraftServer currentServer = CobblemonPatches.server;
+    if (currentServer != null) {
       try {
-        RegistryAccess registryManager = CobblemonPatches.server.registryAccess();
+        RegistryAccess registryManager = currentServer.registryAccess();
         if (registryManager != null) {
-          ops = RegistryOps.create(NbtOps.INSTANCE, registryManager);
+          current = RegistryOps.create(NbtOps.INSTANCE, registryManager);
+          ops = current;
+          return current;
         }
       } catch (Exception e) {
         CobblemonPatches.LOGGER.error("Failed to create RegistryOps", e);
       }
     }
-    return ops != null ? ops : NbtOps.INSTANCE;
+    return NbtOps.INSTANCE;
   }
 
   /**

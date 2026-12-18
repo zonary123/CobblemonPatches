@@ -5,6 +5,7 @@ import com.cobblemon.mod.common.api.moves.Moves;
 import com.cobblemon.mod.common.api.tms.TechnicalMachine;
 import com.cobblemon.mod.common.api.tms.TechnicalMachines;
 import com.cobblemon.mod.common.block.entity.TMMachineBlockEntity;
+import com.cobblemon.mod.common.block.tmmachine.TMMachineMenu;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -33,6 +34,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = TMMachineBlockEntity.class, remap = false)
 public abstract class TMMachineBlockEntityMixin extends BlockEntity {
 
+  @Unique
+  private static final double cobblemonPatches$MAX_CREDIT_DISTANCE_SQR = 12.0 * 12.0;
+
+  @Unique
+  private static final long cobblemonPatches$INTERACTION_TIMEOUT_TICKS = 20L * 60L;
+
   protected TMMachineBlockEntityMixin(BlockEntityType<?> type, BlockPos pos, BlockState state) {
     super(type, pos, state);
   }
@@ -43,24 +50,30 @@ public abstract class TMMachineBlockEntityMixin extends BlockEntity {
   @Unique
   private UUID cobblemonPatches$lastPlayerUuid;
 
+  @Unique
+  private long cobblemonPatches$lastInteractionTick = Long.MIN_VALUE;
+
   @Inject(method = "createMenu", at = @At("HEAD"), remap = true)
   private void cobblemonPatches$onCreateMenu(
-    int syncId,
-    Inventory playerInventory,
-    CallbackInfoReturnable<AbstractContainerMenu> cir
+      int syncId,
+      Inventory playerInventory,
+      CallbackInfoReturnable<AbstractContainerMenu> cir
   ) {
     if (playerInventory.player instanceof ServerPlayer serverPlayer) {
       this.cobblemonPatches$lastPlayerUuid = serverPlayer.getUUID();
+      if (this.level != null) {
+        this.cobblemonPatches$lastInteractionTick = this.level.getGameTime();
+      }
     }
   }
 
   @Inject(
-    method = "craftTM",
-    at = @At(
-      value = "INVOKE",
-      target = "Lcom/cobblemon/mod/common/block/entity/TMMachineBlockEntity;playSound"
-    ),
-    remap = false
+      method = "craftTM",
+      at = @At(
+          value = "INVOKE",
+          target = "Lcom/cobblemon/mod/common/block/entity/TMMachineBlockEntity;playSound"
+      ),
+      remap = false
   )
   private void cobblemonPatches$onCraftTM(CallbackInfo ci) {
     try {
@@ -90,30 +103,60 @@ public abstract class TMMachineBlockEntityMixin extends BlockEntity {
       }
 
       ItemStack craftedStack = tm.createItemStack();
-
-      ServerPlayer player = null;
-      if (this.level instanceof ServerLevel serverLevel) {
-        if (this.cobblemonPatches$lastPlayerUuid != null) {
-          player = serverLevel.getServer().getPlayerList().getPlayer(this.cobblemonPatches$lastPlayerUuid);
-        }
-        if (player == null) {
-          var nearest = serverLevel.getNearestPlayer(
-            this.worldPosition.getX() + 0.5,
-            this.worldPosition.getY() + 0.5,
-            this.worldPosition.getZ() + 0.5,
-            12.0,
-            false
-          );
-          if (nearest instanceof ServerPlayer serverPlayer) {
-            player = serverPlayer;
-          }
-        }
-      }
-
       TMMachineBlockEntity tmMachine = (TMMachineBlockEntity) (Object) this;
+      ServerPlayer player = this.level instanceof ServerLevel serverLevel
+          ? cobblemonPatches$resolveCrafter(serverLevel, tmMachine)
+          : null;
+
       TMCraftEventBridge.emit(player, craftedStack, move, tm, tmMachine, this.level, this.worldPosition);
     } catch (Exception e) {
       CobblemonPatches.LOGGER.error("Error in TMMachineBlockEntityMixin#cobblemonPatches$onCraftTM", e);
     }
+  }
+
+  @Unique
+  private ServerPlayer cobblemonPatches$resolveCrafter(ServerLevel serverLevel, TMMachineBlockEntity tmMachine) {
+    double centerX = this.worldPosition.getX() + 0.5;
+    double centerY = this.worldPosition.getY() + 0.5;
+    double centerZ = this.worldPosition.getZ() + 0.5;
+
+    ServerPlayer lastPlayer = null;
+    if (this.cobblemonPatches$lastPlayerUuid != null) {
+      lastPlayer = serverLevel.getServer().getPlayerList().getPlayer(this.cobblemonPatches$lastPlayerUuid);
+      if (lastPlayer != null && !lastPlayer.hasDisconnected() && lastPlayer.level() == serverLevel) {
+        if (cobblemonPatches$isViewingThisMachine(lastPlayer, tmMachine)) {
+          this.cobblemonPatches$lastInteractionTick = serverLevel.getGameTime();
+          return lastPlayer;
+        }
+      } else {
+        lastPlayer = null;
+        this.cobblemonPatches$lastPlayerUuid = null;
+      }
+    }
+
+    for (ServerPlayer player : serverLevel.players()) {
+      if (!player.hasDisconnected() && cobblemonPatches$isViewingThisMachine(player, tmMachine)) {
+        this.cobblemonPatches$lastPlayerUuid = player.getUUID();
+        this.cobblemonPatches$lastInteractionTick = serverLevel.getGameTime();
+        return player;
+      }
+    }
+
+    if (lastPlayer != null
+        && this.cobblemonPatches$lastInteractionTick != Long.MIN_VALUE
+        && (serverLevel.getGameTime() - this.cobblemonPatches$lastInteractionTick)
+            <= cobblemonPatches$INTERACTION_TIMEOUT_TICKS
+        && lastPlayer.distanceToSqr(centerX, centerY, centerZ) <= cobblemonPatches$MAX_CREDIT_DISTANCE_SQR) {
+      return lastPlayer;
+    }
+
+    this.cobblemonPatches$lastPlayerUuid = null;
+    this.cobblemonPatches$lastInteractionTick = Long.MIN_VALUE;
+    return null;
+  }
+
+  @Unique
+  private static boolean cobblemonPatches$isViewingThisMachine(ServerPlayer player, TMMachineBlockEntity tmMachine) {
+    return player.containerMenu instanceof TMMachineMenu menu && menu.getTmMachineEntity() == tmMachine;
   }
 }

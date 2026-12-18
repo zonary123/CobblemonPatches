@@ -4,6 +4,13 @@ import com.cobblemon.mod.common.Cobblemon;
 import com.cobblemon.mod.common.api.storage.PokemonStore;
 import com.cobblemon.mod.common.api.storage.factory.FileBackedPokemonStoreFactory;
 import com.cobblemon.mod.common.platform.events.ServerTickEvent;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import kotlin.Unit;
 import net.minecraft.core.RegistryAccess;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
@@ -14,11 +21,10 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.Set;
-
 /**
  * Mixin into {@link FileBackedPokemonStoreFactory} implementing tick-spread autosave routines
- * for dirty Pokémon stores to mitigate server tick stalls.
+ * for dirty Pokémon stores while preserving per-player cross-store atomicity (Party + PC saved in
+ * the same tick) and never silently dropping dirty flags on transient save failures.
  */
 @Mixin(value = FileBackedPokemonStoreFactory.class, remap = false)
 public abstract class FileBackedPokemonStoreFactoryMixin {
@@ -28,20 +34,20 @@ public abstract class FileBackedPokemonStoreFactoryMixin {
 
   @Shadow public abstract void save(PokemonStore<?> store, RegistryAccess registryAccess);
 
+  @Unique private final ArrayDeque<PokemonStore<?>> cobblemonPatches$pendingBatch = new ArrayDeque<>();
+
   /**
-   * Spreads dirty Pokemon store saving incrementally across game ticks rather than in a single synchronous burst.
+   * Spreads dirty Pokemon store saving incrementally across game ticks on the main server thread.
    *
-   * @param factory  the store factory instance
-   * @param it       tick event payload containing the server
-   * @param cir      callback returnable
    * @author Zonary123
-   * @reason Implements Paper-style tick-spreading autosave to eliminate tick freeze spikes.
+   * @reason Implements tick-spreading autosave without breaking per-player Party/PC atomicity or
+   *         clearing dirty flags when save() throws a transient exception.
    */
   @Inject(method = "saveSubscription$lambda$0", at = @At("HEAD"), cancellable = true)
   private static void cobblemonpatches$tickSpreadingAutosave(
-    FileBackedPokemonStoreFactory<?> factory,
-    ServerTickEvent.Pre it,
-    CallbackInfoReturnable<Unit> cir
+      FileBackedPokemonStoreFactory<?> factory,
+      ServerTickEvent.Pre it,
+      CallbackInfoReturnable<Unit> cir
   ) {
     FileBackedPokemonStoreFactoryMixin self = (FileBackedPokemonStoreFactoryMixin) (Object) factory;
     int saveIntervalSeconds = Cobblemon.INSTANCE.getConfig().getPokemonSaveIntervalSeconds();
@@ -53,29 +59,67 @@ public abstract class FileBackedPokemonStoreFactoryMixin {
     self.passedTicks++;
     int targetTicks = 20 * saveIntervalSeconds;
 
-    if (self.passedTicks >= targetTicks) {
+    if (self.passedTicks >= targetTicks && self.cobblemonPatches$pendingBatch.isEmpty()) {
       if (!self.dirtyStores.isEmpty()) {
-        RegistryAccess registryManager = it.getServer().registryAccess();
-        int maxSaves = Math.max(1, CobblemonPatches.getConfig().getAutosaveStoresPerTick());
-        for (int i = 0; i < maxSaves && !self.dirtyStores.isEmpty(); i++) {
-          PokemonStore<?> store = self.dirtyStores.iterator().next();
-          if (CobblemonPatches.getConfig().isDebug()) {
-            CobblemonPatches.LOGGER.info("Autosaving dirty PokemonStore {} (remaining: {})", store.getUuid(), self.dirtyStores.size() - 1);
+        self.cobblemonPatches$pendingBatch.addAll(self.dirtyStores);
+      }
+      self.passedTicks = 0;
+    }
+
+    if (!self.cobblemonPatches$pendingBatch.isEmpty()) {
+      RegistryAccess registryManager = it.getServer().registryAccess();
+      int maxSaves = Math.max(1, CobblemonPatches.getConfig().getAutosaveStoresPerTick());
+      int attemptedThisTick = 0;
+      Set<PokemonStore<?>> attemptedStores = Collections.newSetFromMap(new IdentityHashMap<>());
+
+      while (attemptedThisTick < maxSaves && !self.cobblemonPatches$pendingBatch.isEmpty()) {
+        PokemonStore<?> store = self.cobblemonPatches$pendingBatch.poll();
+        if (store == null || !self.dirtyStores.contains(store) || attemptedStores.contains(store)) {
+          continue;
+        }
+
+        UUID ownerUuid = store.getUuid();
+        List<PokemonStore<?>> playerStores = cobblemonPatches$collectDirtyStoresForUuid(self.dirtyStores, ownerUuid);
+        for (int i = 0; i < playerStores.size(); i++) {
+          PokemonStore<?> target = playerStores.get(i);
+          if (!self.dirtyStores.contains(target) || !attemptedStores.add(target)) {
+            continue;
           }
+          if (CobblemonPatches.getConfig().isDebug()) {
+            CobblemonPatches.LOGGER.info(
+                "Autosaving dirty PokemonStore {} (remaining batch: {})",
+                target.getUuid(),
+                self.cobblemonPatches$pendingBatch.size()
+            );
+          }
+          attemptedThisTick++;
           try {
-            self.save(store, registryManager);
+            self.save(target, registryManager);
           } catch (Exception e) {
-            CobblemonPatches.LOGGER.error("Failed to autosave PokemonStore {}", store.getUuid(), e);
-            self.dirtyStores.remove(store);
+            CobblemonPatches.LOGGER.error(
+                "Failed to autosave PokemonStore {} — keeping dirty flag for retry/logout save",
+                target.getUuid(),
+                e
+            );
           }
         }
-      }
-
-      if (self.dirtyStores.isEmpty()) {
-        self.passedTicks = 0;
       }
     }
 
     cir.setReturnValue(Unit.INSTANCE);
+  }
+
+  @Unique
+  private static List<PokemonStore<?>> cobblemonPatches$collectDirtyStoresForUuid(
+      Set<PokemonStore<?>> dirtyStores,
+      UUID uuid
+  ) {
+    List<PokemonStore<?>> matching = new ArrayList<>(2);
+    for (PokemonStore<?> candidate : dirtyStores) {
+      if (uuid.equals(candidate.getUuid())) {
+        matching.add(candidate);
+      }
+    }
+    return matching;
   }
 }

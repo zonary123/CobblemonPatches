@@ -35,7 +35,11 @@ public class BattleSelectActionsHandlerMixin {
   private void ensureMain(BattleSelectActionsPacket packet, MinecraftServer server, ServerPlayer player, CallbackInfo ci) {
     if (!server.isSameThread()) {
       ci.cancel();
-      server.execute(() -> BattleSelectActionsHandler.INSTANCE.handle(packet, server, player));
+      server.execute(() -> {
+        if (player != null && !player.hasDisconnected() && !player.isRemoved()) {
+          BattleSelectActionsHandler.INSTANCE.handle(packet, server, player);
+        }
+      });
     }
   }
 }

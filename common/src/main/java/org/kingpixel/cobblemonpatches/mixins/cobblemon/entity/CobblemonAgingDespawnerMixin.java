@@ -72,8 +72,8 @@ public abstract class CobblemonAgingDespawnerMixin<T extends Entity> {
 
     float nearDist = Cobblemon.INSTANCE.getConfig().getDespawnerNearDistance();
     float farDist = Cobblemon.INSTANCE.getConfig().getDespawnerFarDistance();
-    float nearDistSq = nearDist * nearDist;
-    float farDistSq = farDist * farDist;
+    double nearDistSq = nearDist > 0.0f ? (double) nearDist * nearDist : -1.0;
+    double farDistSq = farDist >= 0.0f ? (double) farDist * farDist : -1.0;
 
     double closestDistSq = Double.MAX_VALUE;
     for (Player player : players) {
@@ -82,14 +82,15 @@ public abstract class CobblemonAgingDespawnerMixin<T extends Entity> {
       double distSq = entity.distanceToSqr(player);
       if (distSq < closestDistSq) {
         closestDistSq = distSq;
-        if (closestDistSq < nearDistSq) {
+        if (nearDistSq > 0.0 && closestDistSq < nearDistSq) {
           cir.setReturnValue(false);
           return;
         }
       }
     }
 
-    if (age > Cobblemon.INSTANCE.getConfig().getDespawnerMaxAgeTicks() || closestDistSq > farDistSq) {
+    if (age > Cobblemon.INSTANCE.getConfig().getDespawnerMaxAgeTicks()
+        || (farDistSq < 0.0 || closestDistSq > farDistSq)) {
       cir.setReturnValue(true);
       return;
     }

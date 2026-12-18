@@ -11,7 +11,6 @@ import com.cobblemon.mod.common.api.tms.TechnicalMachine;
 import com.cobblemon.mod.common.api.tms.TechnicalMachines;
 import com.cobblemon.mod.common.pokemon.Pokemon;
 import com.cobblemon.mod.common.tms.obtain.DefaultObtainMethod;
-import com.cobblemon.mod.common.tms.obtain.ImpossibleObtainMethod;
 import com.cobblemon.mod.common.tms.obtain.UnlockableObtainMethod;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,7 +28,7 @@ import org.kingpixel.cobblemonpatches.CobblemonPatches;
 
 /**
  * Pre-indexed utility methods that enforce and accelerate Cobblemon's {@link ObtainMethod} contract
- * across gameplay TM unlocks, direct command unlocks, and dynamic passive TM access.
+ * across gameplay TM unlocks and dynamic passive TM access.
  *
  * @author Carlos Varas Alonso
  */
@@ -44,7 +43,6 @@ public final class TMObtainMethodUtils {
     int sourceSize,
     Map<MoveTemplate, List<ResourceLocation>> gameplayUnlockableByMove,
     Set<ResourceLocation> gameplayUnlockableIds,
-    Map<ResourceLocation, TechnicalMachine> directUnlockPredicateTMs,
     List<TechnicalMachine> dynamicPassiveTMs
   ) {
   }
@@ -60,13 +58,12 @@ public final class TMObtainMethodUtils {
   }
 
   /**
-   * Rebuilds the immutable TM obtain-method lookup index from {@link TechnicalMachines}.
+   * Rebuilds and returns the immutable TM obtain-method lookup index from {@link TechnicalMachines}.
    */
-  public static void rebuildIndex() {
+  public static TMIndex rebuildIndex() {
     Map<ResourceLocation, TechnicalMachine> tmMap = TechnicalMachines.INSTANCE.getTmMap();
     Map<MoveTemplate, List<ResourceLocation>> byMove = new HashMap<>();
     Set<ResourceLocation> unlockableIds = new HashSet<>();
-    Map<ResourceLocation, TechnicalMachine> predicateTMs = new HashMap<>();
     List<TechnicalMachine> dynamicTMs = new ArrayList<>();
 
     for (Map.Entry<ResourceLocation, TechnicalMachine> entry : tmMap.entrySet()) {
@@ -81,22 +78,19 @@ public final class TMObtainMethodUtils {
         byMove.computeIfAbsent(tm.getMoveName(), ignored -> new ArrayList<>(1)).add(id);
       }
 
-      if (requiresPredicateOnDirectUnlock(tm)) {
-        predicateTMs.put(id, tm);
-      }
-
       if (hasDynamicPassiveMethod(tm)) {
         dynamicTMs.add(tm);
       }
     }
 
-    cachedIndex = new TMIndex(
+    TMIndex built = new TMIndex(
       tmMap.size(),
       byMove.isEmpty() ? Collections.emptyMap() : byMove,
       unlockableIds.isEmpty() ? Collections.emptySet() : unlockableIds,
-      predicateTMs.isEmpty() ? Collections.emptyMap() : predicateTMs,
       dynamicTMs.isEmpty() ? Collections.emptyList() : List.copyOf(dynamicTMs)
     );
+    cachedIndex = built;
+    return built;
   }
 
   /**
@@ -110,8 +104,7 @@ public final class TMObtainMethodUtils {
     TMIndex current = cachedIndex;
     int currentSize = TechnicalMachines.INSTANCE.getTmMap().size();
     if (current == null || current.sourceSize != currentSize) {
-      rebuildIndex();
-      current = cachedIndex;
+      return rebuildIndex();
     }
     return current;
   }
@@ -133,9 +126,12 @@ public final class TMObtainMethodUtils {
   /**
    * Determines in O(1) whether a TM may be unlocked through gameplay triggers
    * (Pokemon catch, level-up, evolution, login sync, or Data Monitor).
+   * Allows both {@code cobblemon:unlockable} and {@code cobblemon:default} (plus empty obtainMethods)
+   * so vanilla advancements like {@code register_all_tms} and MoLang queries remain achievable
+   * while custom/impossible obtain methods remain protected.
    *
    * @param tm the technical machine definition
-   * @return {@code true} only if the TM declares {@code cobblemon:unlockable} (or has no obtain methods)
+   * @return {@code true} if the TM can be learned through gameplay triggers
    */
   public static boolean canUnlockFromGameplay(TechnicalMachine tm) {
     if (tm == null) {
@@ -186,52 +182,6 @@ public final class TMObtainMethodUtils {
     }
 
     return result != null ? result : Collections.emptyList();
-  }
-
-  /**
-   * Filters direct TM unlock requests (e.g. {@code /technicalmachine unlock}) against
-   * predicate-only custom obtain methods with an O(1) fast-path when none apply.
-   *
-   * @param tmIds      the requested TM identifiers
-   * @param playerUuid the target player's UUID
-   * @return the original collection when all IDs pass, or a filtered list otherwise
-   */
-  public static Collection<ResourceLocation> filterEligibleDirectUnlocks(
-    Collection<ResourceLocation> tmIds,
-    UUID playerUuid
-  ) {
-    if (tmIds == null || tmIds.isEmpty()) {
-      return tmIds;
-    }
-    Map<ResourceLocation, TechnicalMachine> predicateTMs = getIndex().directUnlockPredicateTMs;
-    if (predicateTMs.isEmpty()) {
-      return tmIds;
-    }
-
-    boolean hasAnyPredicateTarget = false;
-    for (ResourceLocation tmId : tmIds) {
-      if (predicateTMs.containsKey(tmId)) {
-        hasAnyPredicateTarget = true;
-        break;
-      }
-    }
-    if (!hasAnyPredicateTarget) {
-      return tmIds;
-    }
-
-    ServerPlayer player = resolvePlayer(playerUuid);
-    if (player == null) {
-      return tmIds;
-    }
-
-    List<ResourceLocation> allowed = new ArrayList<>(tmIds.size());
-    for (ResourceLocation tmId : tmIds) {
-      TechnicalMachine gated = predicateTMs.get(tmId);
-      if (gated == null || matchesAnyObtainMethod(gated, player)) {
-        allowed.add(tmId);
-      }
-    }
-    return allowed.size() == tmIds.size() ? tmIds : allowed;
   }
 
   /**
@@ -330,40 +280,16 @@ public final class TMObtainMethodUtils {
       return true;
     }
     for (ObtainMethod method : obtainMethods) {
-      if (method instanceof UnlockableObtainMethod) {
+      if (method instanceof UnlockableObtainMethod || method instanceof DefaultObtainMethod) {
         return true;
       }
     }
     return false;
-  }
-
-  private static boolean requiresPredicateOnDirectUnlock(TechnicalMachine tm) {
-    List<ObtainMethod> obtainMethods = tm.getObtainMethods();
-    if (obtainMethods.isEmpty()) {
-      return false;
-    }
-    for (ObtainMethod method : obtainMethods) {
-      if (method instanceof DefaultObtainMethod
-        || method instanceof UnlockableObtainMethod
-        || method instanceof ImpossibleObtainMethod) {
-        return false;
-      }
-    }
-    return true;
   }
 
   private static boolean hasDynamicPassiveMethod(TechnicalMachine tm) {
     for (ObtainMethod method : tm.getObtainMethods()) {
       if (method.getPassive() && !(method instanceof DefaultObtainMethod)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean matchesAnyObtainMethod(TechnicalMachine tm, ServerPlayer player) {
-    for (ObtainMethod method : tm.getObtainMethods()) {
-      if (safeMatches(method, player)) {
         return true;
       }
     }

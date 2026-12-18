@@ -79,7 +79,7 @@ public abstract class TypeGemCoreBlockMixin {
 
     int minGrowth = Cobblemon.INSTANCE.getConfig().getTypeGemMinGrowth();
     if (gemCount < minGrowth) {
-      cobblemonPatches$ensureFullGrowthCluster(level, gemPositions, gemCount, random);
+      cobblemonPatches$ensureFullGrowthCluster(level, gemPositions, gemStates, gemCount, random);
     }
 
     cobblemonPatches$performOptimizedExpand(level, random, false, gemPositions, gemStates, gemCount, maxConfig);
@@ -101,16 +101,24 @@ public abstract class TypeGemCoreBlockMixin {
   private static void cobblemonPatches$performOptimizedExpand(LevelAccessor level, RandomSource random, boolean forced,
                                                               BlockPos[] gemPositions, BlockState[] gemStates,
                                                               int gemCount, int maxConfig) {
-    boolean overCapacity = gemCount > maxConfig;
+    int currentGemCount = gemCount;
+    boolean overCapacity = currentGemCount > maxConfig;
     float growthChance = Cobblemon.INSTANCE.getConfig().getTypeGemGrowthChance();
 
     for (int i = 0; i < gemCount; i++) {
       BlockPos gemPos = gemPositions[i];
       BlockState gemState = gemStates[i];
+      TypeGemClusterBlock expectedCluster = TypeGemClusterBlock.Companion.clusterFromGemBlock(gemState.getBlock());
+      if (expectedCluster == null) {
+        continue;
+      }
 
       for (Direction dir : cobblemonPatches$DIRECTIONS) {
-        cobblemonPatches$tryPlaceAdjacentCluster(level, gemPos, gemState, dir, growthChance, overCapacity, random);
-        cobblemonPatches$tryAdvanceAdjacentCluster(level, gemPos, dir, growthChance, forced, random);
+        cobblemonPatches$tryPlaceAdjacentCluster(level, gemPos, expectedCluster, dir, growthChance, overCapacity, random);
+        if (cobblemonPatches$tryAdvanceAdjacentCluster(level, gemPos, expectedCluster, dir, growthChance, forced, random)) {
+          currentGemCount++;
+          overCapacity = currentGemCount > maxConfig;
+        }
       }
     }
   }
@@ -119,7 +127,8 @@ public abstract class TypeGemCoreBlockMixin {
    * Attempts to spawn a new cluster block in an adjacent air position.
    */
   @Unique
-  private static void cobblemonPatches$tryPlaceAdjacentCluster(LevelAccessor level, BlockPos gemPos, BlockState gemState,
+  private static void cobblemonPatches$tryPlaceAdjacentCluster(LevelAccessor level, BlockPos gemPos,
+                                                               TypeGemClusterBlock clusterBlock,
                                                                Direction dir, float growthChance, boolean overCapacity,
                                                                RandomSource random) {
     if (random.nextFloat() >= growthChance) {
@@ -131,11 +140,6 @@ public abstract class TypeGemCoreBlockMixin {
       return;
     }
 
-    TypeGemClusterBlock clusterBlock = TypeGemClusterBlock.Companion.clusterFromGemBlock(gemState.getBlock());
-    if (clusterBlock == null) {
-      return;
-    }
-
     GrowthType growthType = cobblemonPatches$pickGrowthType(overCapacity, random);
     BlockState placeState = clusterBlock.defaultBlockState()
       .setValue(TypeGemClusterBlock.Companion.getFACING(), dir)
@@ -144,43 +148,54 @@ public abstract class TypeGemCoreBlockMixin {
   }
 
   /**
-   * Advances growth stage of an adjacent cluster if it faces the parent gem block.
+   * Advances growth stage of an adjacent matching cluster if it faces the parent gem block.
+   *
+   * @return {@code true} if the cluster converted into a full gem block
    */
   @Unique
-  private static void cobblemonPatches$tryAdvanceAdjacentCluster(LevelAccessor level, BlockPos gemPos, Direction dir,
-                                                                 float growthChance, boolean forced, RandomSource random) {
+  private static boolean cobblemonPatches$tryAdvanceAdjacentCluster(LevelAccessor level, BlockPos gemPos,
+                                                                    TypeGemClusterBlock expectedCluster,
+                                                                    Direction dir, float growthChance, boolean forced,
+                                                                    RandomSource random) {
     BlockPos neighborPos = gemPos.relative(dir);
     BlockState neighborState = level.getBlockState(neighborPos);
 
-    if (!(neighborState.getBlock() instanceof TypeGemClusterBlock clusterBlock)) {
-      return;
+    if (neighborState.getBlock() != expectedCluster) {
+      return false;
     }
 
     if (neighborState.getValue(TypeGemClusterBlock.Companion.getFACING()) != dir) {
-      return;
+      return false;
     }
 
     if (forced || random.nextFloat() < growthChance) {
-      clusterBlock.advanceGrowth(neighborState, level, neighborPos, random);
+      expectedCluster.advanceGrowth(neighborState, level, neighborPos, random);
+      return cobblemonPatches$isGemBlock(level.getBlockState(neighborPos));
     }
+    return false;
   }
 
   /**
-   * Ensures at least one cluster is marked as FULL if below min growth, without debug logging.
+   * Ensures at least one matching connected cluster is marked as FULL if below min growth,
+   * without debug logging.
    *
    * @param level        server level
    * @param gemPositions array of connected gem positions
+   * @param gemStates    array of corresponding gem block states
    * @param gemCount     number of connected gems
    * @param random       random source
    */
   @Unique
-  private static void cobblemonPatches$ensureFullGrowthCluster(ServerLevel level, BlockPos[] gemPositions, int gemCount,
+  private static void cobblemonPatches$ensureFullGrowthCluster(ServerLevel level, BlockPos[] gemPositions,
+                                                               BlockState[] gemStates, int gemCount,
                                                                RandomSource random) {
     int clusterCapacity = Math.min(64, gemCount * 6);
     BlockPos[] clusterPositions = new BlockPos[clusterCapacity];
     BlockState[] clusterStates = new BlockState[clusterCapacity];
 
-    int candidateCount = cobblemonPatches$collectClusterCandidates(level, gemPositions, gemCount, clusterPositions, clusterStates);
+    int candidateCount = cobblemonPatches$collectClusterCandidates(
+      level, gemPositions, gemStates, gemCount, clusterPositions, clusterStates
+    );
     if (candidateCount <= 0) {
       return;
     }
@@ -193,16 +208,24 @@ public abstract class TypeGemCoreBlockMixin {
   }
 
   /**
-   * Scans adjacent clusters and returns the number of candidate clusters, or -1 if a FULL cluster already exists.
+   * Scans adjacent connected clusters matching each gem block's cluster type and facing direction,
+   * returning the number of candidate clusters, or -1 if a FULL cluster already exists.
    */
   @Unique
-  private static int cobblemonPatches$collectClusterCandidates(ServerLevel level, BlockPos[] gemPositions, int gemCount,
+  private static int cobblemonPatches$collectClusterCandidates(ServerLevel level, BlockPos[] gemPositions,
+                                                               BlockState[] gemStates, int gemCount,
                                                                BlockPos[] clusterPositions, BlockState[] clusterStates) {
     int count = 0;
     for (int i = 0; i < gemCount; i++) {
       BlockPos gemPos = gemPositions[i];
+      TypeGemClusterBlock expectedCluster = TypeGemClusterBlock.Companion.clusterFromGemBlock(gemStates[i].getBlock());
+      if (expectedCluster == null) {
+        continue;
+      }
       for (Direction dir : cobblemonPatches$DIRECTIONS) {
-        count = cobblemonPatches$checkNeighborCluster(level, gemPos.relative(dir), clusterPositions, clusterStates, count);
+        count = cobblemonPatches$checkNeighborCluster(
+          level, gemPos.relative(dir), dir, expectedCluster, clusterPositions, clusterStates, count
+        );
         if (count == -1) {
           return -1;
         }
@@ -213,13 +236,20 @@ public abstract class TypeGemCoreBlockMixin {
 
   @Unique
   private static int cobblemonPatches$checkNeighborCluster(ServerLevel level, BlockPos neighborPos,
-                                                           BlockPos[] clusterPositions, BlockState[] clusterStates, int count) {
+                                                           Direction expectedFacing,
+                                                           TypeGemClusterBlock expectedCluster,
+                                                           BlockPos[] clusterPositions, BlockState[] clusterStates,
+                                                           int count) {
     if (cobblemonPatches$isAlreadyVisited(clusterPositions, count, neighborPos)) {
       return count;
     }
 
     BlockState neighborState = level.getBlockState(neighborPos);
-    if (!(neighborState.getBlock() instanceof TypeGemClusterBlock)) {
+    if (neighborState.getBlock() != expectedCluster) {
+      return count;
+    }
+
+    if (neighborState.getValue(TypeGemClusterBlock.Companion.getFACING()) != expectedFacing) {
       return count;
     }
 

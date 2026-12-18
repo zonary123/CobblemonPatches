@@ -34,7 +34,11 @@ public class ChallengeResponseHandlerMixin {
   private void ensureMain(BattleChallengeResponsePacket packet, MinecraftServer server, ServerPlayer player, CallbackInfo ci) {
     if (!server.isSameThread()) {
       ci.cancel();
-      server.execute(() -> ChallengeResponseHandler.INSTANCE.handle(packet, server, player));
+      server.execute(() -> {
+        if (player != null && !player.hasDisconnected() && !player.isRemoved()) {
+          ChallengeResponseHandler.INSTANCE.handle(packet, server, player);
+        }
+      });
     }
   }
 }

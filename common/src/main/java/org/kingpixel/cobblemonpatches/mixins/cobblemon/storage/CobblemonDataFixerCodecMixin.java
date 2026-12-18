@@ -1,7 +1,9 @@
 package org.kingpixel.cobblemonpatches.mixins.cobblemon.storage;
 
 import com.cobblemon.mod.common.datafixer.CobblemonSchemas;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.mojang.datafixers.DSL.TypeReference;
 import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
@@ -78,8 +80,9 @@ public abstract class CobblemonDataFixerCodecMixin<R> implements Codec<R> {
         inputVersion = nbtCompound.getInt(CobblemonSchemas.VERSION_KEY);
       }
     } else if (input instanceof JsonObject jsonObject) {
-      if (jsonObject.has(CobblemonSchemas.VERSION_KEY)) {
-        inputVersion = jsonObject.get(CobblemonSchemas.VERSION_KEY).getAsInt();
+      JsonElement versionElement = jsonObject.get(CobblemonSchemas.VERSION_KEY);
+      if (versionElement instanceof JsonPrimitive primitive && primitive.isNumber()) {
+        inputVersion = primitive.getAsInt();
       }
     } else {
       inputVersion = ops.get(input, CobblemonSchemas.VERSION_KEY)

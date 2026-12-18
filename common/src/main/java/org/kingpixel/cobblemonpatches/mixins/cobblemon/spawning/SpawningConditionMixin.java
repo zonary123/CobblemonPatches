@@ -20,19 +20,25 @@ import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.structure.Structure;
+import org.kingpixel.cobblemonpatches.util.FastSpawningCondition;
+import org.kingpixel.cobblemonpatches.util.SpawningConditionCache;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Eliminates per-check LinkedHashMap iterator allocations, ArrayList iterators, and Either.map
- * lambda allocations inside SpawningCondition.fits().
+ * Eliminates CallbackInfoReturnable boxing, LinkedHashMap iterator allocations, ArrayList
+ * iterators, and Either.left() Optional allocations inside SpawningCondition.fits().
  */
 @Mixin(value = SpawningCondition.class, remap = false)
-public abstract class SpawningConditionMixin<T extends SpawnablePosition> {
+public abstract class SpawningConditionMixin implements FastSpawningCondition {
+
+  @Unique
+  private static final ResourceLocation[] cobblemonPatches$EMPTY_RESOURCE_LOCATIONS = new ResourceLocation[0];
+
+  @Unique
+  private static final TagKey<?>[] cobblemonPatches$EMPTY_STRUCTURE_TAGS = new TagKey<?>[0];
 
   @Shadow private List<ResourceLocation> dimensions;
   @Shadow private Set<RegistryLikeCondition<Biome>> biomes;
@@ -58,57 +64,55 @@ public abstract class SpawningConditionMixin<T extends SpawnablePosition> {
   @Shadow private List<AppendageCondition> appendages;
 
   @Unique
-  private Set<RegistryLikeCondition<Biome>> cobblemonPatches$cachedBiomesRef;
+  private volatile SpawningConditionCache.BiomeSnapshot cobblemonPatches$biomeSnapshot;
 
   @Unique
-  private RegistryLikeCondition<Biome>[] cobblemonPatches$cachedBiomesArray;
+  private volatile SpawningConditionCache.StructureSnapshot cobblemonPatches$structureSnapshot;
 
-  @Inject(
-      method = "fits(Lcom/cobblemon/mod/common/api/spawning/position/SpawnablePosition;)Z",
-      at = @At("HEAD"),
-      cancellable = true
-  )
-  private void cobblemonPatches$fastFits(T spawnablePosition, CallbackInfoReturnable<Boolean> cir) {
+  /**
+   * @author CobblemonPatches
+   * @reason Zero-allocation replacement for SpawningCondition.fits() avoiding CallbackInfoReturnable,
+   *         Boolean boxing, iterators, and Either.left() Optional allocations on the spawning hot path.
+   */
+  @Overwrite
+  protected boolean fits(SpawnablePosition spawnablePosition) {
+    return cobblemonPatches$baseFits(spawnablePosition);
+  }
+
+  @Override
+  public boolean cobblemonPatches$baseFits(SpawnablePosition spawnablePosition) {
     if (this.isPokeSnack != null
         && (spawnablePosition.getSpawner() instanceof PokeSnackBlockEntity.Spawner) != this.isPokeSnack) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     BlockPos pos = spawnablePosition.getPosition();
     if (!cobblemonPatches$fitsCoordinates(pos)) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (this.moonPhase != null && !this.moonPhase.contains(spawnablePosition.getMoonPhase())) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (!cobblemonPatches$fitsLightAndEnvironment(spawnablePosition)) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (!cobblemonPatches$fitsDimensionsAndMarkers(spawnablePosition)) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (!cobblemonPatches$fitsBiomes(spawnablePosition)) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (!cobblemonPatches$fitsAppendages(spawnablePosition)) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (!cobblemonPatches$fitsStructures(spawnablePosition, pos)) {
-      cir.setReturnValue(false);
-      return;
+      return false;
     }
 
     if (Boolean.TRUE.equals(this.isSlimeChunk)) {
@@ -116,12 +120,11 @@ public abstract class SpawningConditionMixin<T extends SpawnablePosition> {
       boolean slime = WorldgenRandom.seedSlimeChunk(pos.getX() >> 4, pos.getZ() >> 4, world.getSeed(), 987234911L)
           .nextInt(10) == 0;
       if (!slime) {
-        cir.setReturnValue(false);
-        return;
+        return false;
       }
     }
 
-    cir.setReturnValue(true);
+    return true;
   }
 
   @Unique
@@ -219,13 +222,13 @@ public abstract class SpawningConditionMixin<T extends SpawnablePosition> {
       return true;
     }
 
-    RegistryLikeCondition<Biome>[] biomeArray = this.cobblemonPatches$cachedBiomesArray;
-    if (biomeSet != this.cobblemonPatches$cachedBiomesRef
-        || biomeArray == null
-        || biomeArray.length != biomeSet.size()) {
+    SpawningConditionCache.BiomeSnapshot snapshot = this.cobblemonPatches$biomeSnapshot;
+    RegistryLikeCondition<Biome>[] biomeArray;
+    if (snapshot != null && snapshot.source == biomeSet && snapshot.array.length == biomeSet.size()) {
+      biomeArray = snapshot.array;
+    } else {
       biomeArray = biomeSet.toArray(new RegistryLikeCondition[0]);
-      this.cobblemonPatches$cachedBiomesRef = biomeSet;
-      this.cobblemonPatches$cachedBiomesArray = biomeArray;
+      this.cobblemonPatches$biomeSnapshot = new SpawningConditionCache.BiomeSnapshot(biomeSet, biomeArray);
     }
 
     Holder<Biome> biomeHolder = spawnablePosition.getBiomeHolder();
@@ -255,18 +258,70 @@ public abstract class SpawningConditionMixin<T extends SpawnablePosition> {
       return true;
     }
 
+    SpawningConditionCache.StructureSnapshot snapshot = this.cobblemonPatches$structureSnapshot;
+    if (snapshot == null || !snapshot.matches(list)) {
+      snapshot = cobblemonPatches$buildStructureSnapshot(list);
+      this.cobblemonPatches$structureSnapshot = snapshot;
+    }
+
     StructureManager structureManager = spawnablePosition.getWorld().structureManager();
     SpawnablePosition.StructureChunkCache structureCache = spawnablePosition.getStructureCache(pos);
-    for (int i = 0; i < list.size(); i++) {
-      Either<ResourceLocation, TagKey<Structure>> entry = list.get(i);
-      Optional<ResourceLocation> left = entry.left();
-      boolean matched = left.isPresent()
-          ? structureCache.check(structureManager, pos, left.get())
-          : structureCache.check(structureManager, pos, entry.right().orElseThrow());
-      if (matched) {
+
+    ResourceLocation[] ids = snapshot.ids;
+    for (int i = 0; i < ids.length; i++) {
+      if (structureCache.check(structureManager, pos, ids[i])) {
         return true;
       }
     }
+
+    TagKey<Structure>[] tags = snapshot.tags;
+    for (int i = 0; i < tags.length; i++) {
+      if (structureCache.check(structureManager, pos, tags[i])) {
+        return true;
+      }
+    }
+
     return false;
+  }
+
+  @Unique
+  @SuppressWarnings("unchecked")
+  private static SpawningConditionCache.StructureSnapshot cobblemonPatches$buildStructureSnapshot(
+      List<Either<ResourceLocation, TagKey<Structure>>> list
+  ) {
+    int size = list.size();
+    Object[] rawEntries = new Object[size];
+    int idCount = 0;
+    int tagCount = 0;
+    for (int i = 0; i < size; i++) {
+      Either<ResourceLocation, TagKey<Structure>> entry = list.get(i);
+      rawEntries[i] = entry;
+      if (entry.left().isPresent()) {
+        idCount++;
+      } else {
+        tagCount++;
+      }
+    }
+
+    ResourceLocation[] ids = idCount == 0
+        ? cobblemonPatches$EMPTY_RESOURCE_LOCATIONS
+        : new ResourceLocation[idCount];
+    TagKey<Structure>[] tags = tagCount == 0
+        ? (TagKey<Structure>[]) cobblemonPatches$EMPTY_STRUCTURE_TAGS
+        : (TagKey<Structure>[]) new TagKey<?>[tagCount];
+
+    int idIdx = 0;
+    int tagIdx = 0;
+    for (int i = 0; i < size; i++) {
+      Either<ResourceLocation, TagKey<Structure>> entry = (Either<ResourceLocation, TagKey<Structure>>) rawEntries[i];
+      Optional<ResourceLocation> left = entry.left();
+      if (left.isPresent()) {
+        ids[idIdx++] = left.get();
+      } else {
+        tags[tagIdx++] = entry.right().orElseThrow();
+      }
+    }
+
+    return new SpawningConditionCache.StructureSnapshot(list, rawEntries, ids, tags);
   }
 }

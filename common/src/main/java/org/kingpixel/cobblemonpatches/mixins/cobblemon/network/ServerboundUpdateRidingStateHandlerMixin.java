@@ -2,6 +2,7 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.network;
 
 import com.cobblemon.mod.common.net.messages.server.pokemon.update.ServerboundUpdateRidingStatePacket;
 import com.cobblemon.mod.common.net.serverhandling.pokemon.update.ServerboundUpdateRidingStateHandler;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
@@ -12,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Mixin into {@link ServerboundUpdateRidingStateHandler} to guarantee that incoming player riding state
- * packets are dispatched and processed on the main Minecraft server thread.
+ * packets are dispatched and processed on the main Minecraft server thread without leaking packet buffers.
  */
 @Mixin(value = ServerboundUpdateRidingStateHandler.class)
 public class ServerboundUpdateRidingStateHandlerMixin {
@@ -31,12 +32,22 @@ public class ServerboundUpdateRidingStateHandlerMixin {
     cancellable = true
   )
   private void ensureMain(ServerboundUpdateRidingStatePacket packet, MinecraftServer server, ServerPlayer player, CallbackInfo ci) {
-    if (!server.isSameThread()) {
+    if (server != null && !server.isSameThread()) {
       ci.cancel();
       if (CobblemonPatches.getConfig().isDebug()) {
-        CobblemonPatches.LOGGER.info("Redirected riding state packet for player '{}' to main server thread", player.getName().getString());
+        String playerName = player != null ? player.getName().getString() : "unknown";
+        CobblemonPatches.LOGGER.info("Redirected riding state packet for player '{}' to main server thread", playerName);
       }
-      server.execute(() -> ServerboundUpdateRidingStateHandler.INSTANCE.handle(packet, server, player));
+      server.execute(() -> {
+        if (player != null && !player.hasDisconnected() && !player.isRemoved()) {
+          ServerboundUpdateRidingStateHandler.INSTANCE.handle(packet, server, player);
+        } else {
+          RegistryFriendlyByteBuf data = packet.getData();
+          if (data != null && data.refCnt() > 0) {
+            data.release();
+          }
+        }
+      });
     }
   }
 }

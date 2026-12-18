@@ -5,7 +5,6 @@ import com.cobblemon.mod.common.api.battles.model.PokemonBattle;
 import com.cobblemon.mod.common.api.battles.model.actor.ActorType;
 import com.cobblemon.mod.common.api.battles.model.actor.BattleActor;
 import com.cobblemon.mod.common.api.battles.model.actor.EntityBackedBattleActor;
-import com.cobblemon.mod.common.api.battles.model.actor.FleeableBattleActor;
 import com.cobblemon.mod.common.api.events.CobblemonEvents;
 import com.cobblemon.mod.common.api.events.battles.BattleFledEvent;
 import com.cobblemon.mod.common.battles.actor.PlayerBattleActor;
@@ -15,37 +14,32 @@ import com.cobblemon.mod.common.entity.pokemon.PokemonEntity;
 import com.cobblemon.mod.common.pokemon.Pokemon;
 import com.cobblemon.mod.common.pokemon.activestate.ActivePokemonState;
 import com.cobblemon.mod.common.pokemon.activestate.InactivePokemonState;
+import com.cobblemon.mod.common.pokemon.activestate.SentOutState;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import kotlin.Pair;
 import kotlin.Unit;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.phys.Vec3;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
 import org.kingpixel.cobblemonpatches.config.ModConfig;
 import org.kingpixel.cobblemonpatches.util.TextUtils;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 
 import static com.cobblemon.mod.common.util.LocalizationUtilsKt.battleLang;
 
 /**
- * Optimizes {@link PokemonBattle} operations by providing robust wild entity despawn detection,
- * anti-freeze watchdog timers, and optimized battle flee resolution.
+ * Hardens {@link PokemonBattle} with re-entrant stop protection, safe Showdown action dispatch,
+ * disconnected-player entity cleanup, wild entity removal detection, and configurable inactivity timeout.
  *
  * @author Carlos Varas Alonso
  */
@@ -59,28 +53,21 @@ public abstract class PokemonBattleMixin {
   private boolean stopping = false;
 
   /**
-   * Guards {@link PokemonBattle#stop()} against duplicate or re-entrant stop calls on already ended battles.
-   *
-   * @param ci callback info
+   * Guards {@link PokemonBattle#stop()} against duplicate or re-entrant stop calls on already ended battles,
+   * always clearing {@code stopping} in a {@code finally} block even if a listener throws.
    */
-  @Inject(method = "stop", at = @At("HEAD"), cancellable = true)
-  private void cobblemonPatches$guardStop(CallbackInfo ci) {
+  @WrapMethod(method = "stop")
+  private void cobblemonPatches$guardStop(Operation<Void> original) {
     PokemonBattle self = (PokemonBattle) (Object) this;
     if (self.getEnded() || this.stopping) {
-      ci.cancel();
       return;
     }
     this.stopping = true;
-  }
-
-  /**
-   * Resets the stopping flag once {@link PokemonBattle#stop()} completes.
-   *
-   * @param ci callback info
-   */
-  @Inject(method = "stop", at = @At("RETURN"))
-  private void cobblemonPatches$finishStop(CallbackInfo ci) {
-    this.stopping = false;
+    try {
+      original.call();
+    } finally {
+      this.stopping = false;
+    }
   }
 
   /**
@@ -165,12 +152,18 @@ public abstract class PokemonBattleMixin {
   @Unique
   private void safelyDiscardPokemon(Pokemon pokemon) {
     if (pokemon == null) return;
-    PokemonEntity entity = pokemon.getEntity();
-    if (entity != null && !entity.isRemoved()) {
-      entity.discard();
-    }
-    if (pokemon.getState() instanceof ActivePokemonState) {
+    if (pokemon.getState() instanceof SentOutState sentOutState) {
+      PokemonEntity entity = sentOutState.getEntity();
+      if (entity != null && !entity.isRemoved()) {
+        entity.discard();
+      }
       pokemon.setState(new InactivePokemonState());
+    } else if (pokemon.getState() instanceof ActivePokemonState activeState) {
+      PokemonEntity entity = activeState.getEntity();
+      if (entity != null && !entity.isRemoved()) {
+        entity.discard();
+        pokemon.setState(new InactivePokemonState());
+      }
     }
   }
 
@@ -192,6 +185,7 @@ public abstract class PokemonBattleMixin {
       PlayerBattleActor playerActor = findAnyPlayer(self.getActors());
       postBattleFledEvent(self, playerActor);
       sendFleeMessages(self.getActors());
+      self.setFled(true);
       self.stop();
       return;
     }
@@ -201,22 +195,46 @@ public abstract class PokemonBattleMixin {
 
   @Unique
   private boolean checkWildEntitiesRemoved(PokemonBattle self) {
-    if (!self.isPvW() || self.getEnded() || !self.getDispatches().isEmpty() || isWildDefeated(self)) {
+    if (!self.isPvW()
+        || self.getEnded()
+        || !self.getDispatches().isEmpty()
+        || !self.getCaptureActions().isEmpty()
+        || isWildDefeated(self)) {
       return false;
     }
 
+    boolean foundWildActor = false;
     for (BattleActor actor : self.getActors()) {
-      if (actor.getType() == ActorType.WILD && hasAlivePokemon(actor) && isEntityPresent(actor)) {
+      if (actor.getType() != ActorType.WILD) {
+        continue;
+      }
+      foundWildActor = true;
+      if (hasPresentWildPokemon(actor)) {
         return false;
       }
     }
-    return true;
+    return foundWildActor;
   }
 
   @Unique
-  private boolean hasAlivePokemon(BattleActor actor) {
-    for (BattlePokemon pokemon : actor.getPokemonList()) {
-      if (pokemon.getHealth() > 0) {
+  private boolean hasPresentWildPokemon(BattleActor actor) {
+    if (actor instanceof EntityBackedBattleActor<?> entityActor) {
+      Entity entity = entityActor.getEntity();
+      if (entity != null && !entity.isRemoved()) {
+        return true;
+      }
+    }
+
+    for (BattlePokemon battlePokemon : actor.getPokemonList()) {
+      if (battlePokemon.getHealth() <= 0 || battlePokemon.getGone()) {
+        continue;
+      }
+      Pokemon effected = battlePokemon.getEffectedPokemon();
+      if (effected.getOwnerPlayer() != null) {
+        return true;
+      }
+      PokemonEntity entity = battlePokemon.getEntity();
+      if (entity != null && !entity.isRemoved()) {
         return true;
       }
     }
@@ -224,10 +242,11 @@ public abstract class PokemonBattleMixin {
   }
 
   @Unique
-  private boolean isEntityPresent(BattleActor actor) {
-    if (actor instanceof EntityBackedBattleActor<?> entityActor) {
-      Entity entity = entityActor.getEntity();
-      return entity != null && !entity.isRemoved();
+  private boolean hasAlivePokemon(BattleActor actor) {
+    for (BattlePokemon pokemon : actor.getPokemonList()) {
+      if (pokemon.getHealth() > 0 && !pokemon.getGone()) {
+        return true;
+      }
     }
     return false;
   }
@@ -255,6 +274,11 @@ public abstract class PokemonBattleMixin {
       return;
     }
 
+    if (!self.getDispatches().isEmpty() || !self.getCaptureActions().isEmpty()) {
+      this.inactivityTicks = 0;
+      return;
+    }
+
     boolean waitingForInput = false;
     for (BattleActor actor : self.getActors()) {
       if (actor.getMustChoose()) {
@@ -275,127 +299,6 @@ public abstract class PokemonBattleMixin {
       }
     } else {
       this.inactivityTicks = 0;
-    }
-  }
-
-  /**
-   * Evaluates if a wild Pokemon battle has ended due to distance or entity removal without creating intermediate stream allocations.
-   *
-   * @author Carlos Varas Alonso
-   * @reason Optimized flee check with proper empty/despawn resolution
-   */
-  @Overwrite
-  public void checkFlee() {
-    PokemonBattle self = (PokemonBattle) (Object) this;
-    if (self.getEnded() || !self.getDispatches().isEmpty() || isWildDefeated(self)) {
-      return;
-    }
-
-    List<FleeableBattleActor> fleeableActors = new ArrayList<>();
-    List<EntityBackedBattleActor<?>> playerEntities = new ArrayList<>();
-    List<PokemonEntity> wildEntities = new ArrayList<>();
-
-    collectActors(self.getActors(), fleeableActors, playerEntities, wildEntities);
-
-    if (allWildOutOfRange(fleeableActors, playerEntities)) {
-      healWildPokemon(wildEntities);
-      PlayerBattleActor playerActor = findAnyPlayer(self.getActors());
-      postBattleFledEvent(self, playerActor);
-      sendFleeMessages(self.getActors());
-      self.stop();
-    }
-  }
-
-  /**
-   * Categorizes battle actors into fleeable, player entity-backed, and wild Pokemon entity lists.
-   *
-   * @param allActors      all actors in the battle
-   * @param fleeableActors output list for fleeable actors
-   * @param playerEntities output list for player entity actors
-   * @param wildEntities   output list for wild Pokemon entities
-   */
-  @Unique
-  private void collectActors(Iterable<BattleActor> allActors,
-                             List<FleeableBattleActor> fleeableActors,
-                             List<EntityBackedBattleActor<?>> playerEntities,
-                             List<PokemonEntity> wildEntities) {
-    for (BattleActor actor : allActors) {
-      if (actor instanceof FleeableBattleActor fleeable) {
-        fleeableActors.add(fleeable);
-      }
-      if (actor instanceof EntityBackedBattleActor<?> entityActor) {
-        Entity entity = entityActor.getEntity();
-        if (entity == null || entity.isRemoved()) continue;
-        if (actor.getType() == ActorType.PLAYER) playerEntities.add(entityActor);
-        else if (actor.getType() == ActorType.WILD && entity instanceof PokemonEntity pokemon) {
-          wildEntities.add(pokemon);
-        }
-      }
-    }
-  }
-
-  /**
-   * Determines whether all fleeable actors are beyond their maximum allowed flee distance from all players
-   * or have been removed/unloaded from the world.
-   *
-   * @param fleeableActors list of fleeable actors
-   * @param playerEntities list of player entity actors
-   * @return true if all fleeable actors are beyond flee distance or removed
-   */
-  @Unique
-  private boolean allWildOutOfRange(List<FleeableBattleActor> fleeableActors,
-                                    List<EntityBackedBattleActor<?>> playerEntities) {
-    if (fleeableActors.isEmpty()) return false;
-
-    boolean checkedAny = false;
-    for (FleeableBattleActor pokemonActor : fleeableActors) {
-      Pair<ServerLevel, Vec3> wp = pokemonActor.getWorldAndPosition();
-      if (wp == null) continue;
-
-      Level world = wp.getFirst();
-      Vec3 pos = wp.getSecond();
-      float fleeDist = pokemonActor.getFleeDistance();
-
-      if (fleeDist == -1f) return false;
-
-      checkedAny = true;
-      if (nearestPlayerDistance(pos, world, playerEntities) < fleeDist) return false;
-    }
-    return checkedAny;
-  }
-
-  /**
-   * Computes the distance to the nearest participating player in the same world.
-   *
-   * @param pos            position of the Pokemon
-   * @param world          world where the Pokemon is located
-   * @param playerEntities list of player entity actors
-   * @return Euclidean distance to nearest player or Float.MAX_VALUE if none found
-   */
-  @Unique
-  private float nearestPlayerDistance(Vec3 pos, Level world, List<EntityBackedBattleActor<?>> playerEntities) {
-    float nearest = Float.MAX_VALUE;
-    for (EntityBackedBattleActor<?> playerActor : playerEntities) {
-      Entity entity = playerActor.getEntity();
-      if (entity == null || entity.isRemoved() || entity.level() != world) continue;
-
-      float dist = (float) pos.distanceTo(entity.position());
-      if (dist < nearest) nearest = dist;
-    }
-    return nearest;
-  }
-
-  /**
-   * Fully heals all wild Pokemon involved in the fled battle.
-   *
-   * @param wildEntities list of wild Pokemon entities
-   */
-  @Unique
-  private void healWildPokemon(List<PokemonEntity> wildEntities) {
-    for (PokemonEntity entity : wildEntities) {
-      if (entity != null && !entity.isRemoved() && entity.getPokemon() != null) {
-        entity.getPokemon().heal();
-      }
     }
   }
 

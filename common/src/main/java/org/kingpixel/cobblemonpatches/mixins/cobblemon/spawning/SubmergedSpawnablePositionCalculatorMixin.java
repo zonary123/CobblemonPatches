@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Optimizes SubmergedSpawnablePositionCalculator.fits() by:
- * 1. Fast-failing if center state is solid or air.
+ * 1. Fast-failing if center state is air.
  * 2. Directly querying (x, y - 1, z) and (x, y + 1, z) to eliminate BlockPos.below() / above() allocations.
  */
 @Mixin(value = SubmergedSpawnablePositionCalculator.class, remap = false)
@@ -31,7 +31,7 @@ public abstract class SubmergedSpawnablePositionCalculatorMixin {
     SpawningZone zone = input.getZone();
 
     BlockState centerState = zone.getBlockState(x, y, z, SpawningZone.Companion.getStoneState());
-    if (centerState.isAir() || centerState.isSolid()) {
+    if (centerState.isAir()) {
       cir.setReturnValue(false);
       return;
     }

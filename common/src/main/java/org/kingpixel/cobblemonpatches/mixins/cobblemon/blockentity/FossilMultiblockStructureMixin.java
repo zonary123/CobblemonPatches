@@ -15,49 +15,70 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 /**
- * Mixin into {@link FossilMultiblockStructure} to guarantee safe NBT encoding of fossil machine item stacks,
- * stripping problematic enchantment components and gracefully handling invalid stack states.
+ * Mixin into {@link FossilMultiblockStructure} to guarantee safe NBT encoding of fossil machine
+ * item stacks using the caller's {@link Codec} and {@link DynamicOps}, preserving enchantments
+ * whenever encoding succeeds and falling back to sanitization only on serialization errors.
  */
 @Mixin(FossilMultiblockStructure.class)
 public abstract class FossilMultiblockStructureMixin {
 
   /**
-   * Safely encodes an ItemStack to NBT with registry DynamicOps while validating item data integrity.
-   *
-   * @param <T>   codec element type
-   * @param codec original codec
-   * @param ops   serialization ops
-   * @param value raw value object to encode
-   * @return DataResult containing encoded NbtElement
+   * Safely encodes fossil machine values to NBT using the provided codec and registry DynamicOps,
+   * preventing invalid or corrupted stacks from crashing chunk saves.
    */
   @Redirect(
-    method = "writeToNbt",
-    at = @At(
-      value = "INVOKE",
-      target = "Lcom/mojang/serialization/Codec;encodeStart(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;"
-    )
+      method = "writeToNbt",
+      at = @At(
+          value = "INVOKE",
+          target = "Lcom/mojang/serialization/Codec;encodeStart(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",
+          remap = false
+      )
   )
+  @SuppressWarnings("unchecked")
   private <T> DataResult<Tag> cobblemonpatches$encodeItemStackSafe(
-    Codec<T> codec,
-    DynamicOps<?> ops,
-    Object value
+      Codec<T> codec,
+      DynamicOps<?> ops,
+      Object value
   ) {
+    DynamicOps<Tag> effectiveOps = ops != null ? (DynamicOps<Tag>) ops : OpsUtil.getOps();
     if (!(value instanceof ItemStack stack)) {
-      CobblemonPatches.LOGGER.warn("FossilMultiblockStructure received non-ItemStack value during writeToNbt: {}", value);
-      return DataResult.success(new CompoundTag());
+      return codec.encodeStart(effectiveOps, (T) value);
     }
 
     if (stack.isEmpty() || stack.getCount() <= 0) {
-      CobblemonPatches.LOGGER.warn("Skipping invalid fossil machine stack during writeToNbt (item={}, count={})", stack.getItem(), stack.getCount());
+      CobblemonPatches.LOGGER.warn(
+          "Skipping invalid fossil machine stack during writeToNbt (item={}, count={})",
+          stack.getItem(),
+          stack.getCount()
+      );
       return DataResult.success(new CompoundTag());
     }
 
-    stack.remove(DataComponents.ENCHANTMENTS);
-    stack.remove(DataComponents.STORED_ENCHANTMENTS);
+    DataResult<Tag> encoded = codec.encodeStart(effectiveOps, (T) stack);
+    if (!encoded.isError()) {
+      return encoded;
+    }
 
-    return ItemStack.CODEC.encodeStart(
-      OpsUtil.getOps(),
-      stack
+    if (stack.has(DataComponents.ENCHANTMENTS) || stack.has(DataComponents.STORED_ENCHANTMENTS)) {
+      ItemStack sanitized = stack.copy();
+      sanitized.remove(DataComponents.ENCHANTMENTS);
+      sanitized.remove(DataComponents.STORED_ENCHANTMENTS);
+      DataResult<Tag> retry = codec.encodeStart(effectiveOps, (T) sanitized);
+      if (!retry.isError()) {
+        CobblemonPatches.LOGGER.warn(
+            "Recovered FossilMultiblockStructure stack {} by stripping invalid enchantment components",
+            stack.getItem()
+        );
+        return retry;
+      }
+      encoded = retry;
+    }
+
+    CobblemonPatches.LOGGER.error(
+        "Failed to encode FossilMultiblockStructure stack {}: {}",
+        stack.getItem(),
+        encoded.error().map(DataResult.Error::message).orElse("unknown error")
     );
+    return DataResult.success(new CompoundTag());
   }
 }

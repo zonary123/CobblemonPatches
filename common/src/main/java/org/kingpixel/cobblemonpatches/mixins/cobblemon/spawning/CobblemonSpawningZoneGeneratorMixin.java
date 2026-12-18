@@ -58,7 +58,7 @@ public abstract class CobblemonSpawningZoneGeneratorMixin {
   private static SpawningZone.BlockData[] cobblemonPatches$airBlockData;
 
   @Unique
-  private static SpawningZone.BlockData cobblemonPatches$defaultAirData;
+  private static volatile boolean cobblemonPatches$cacheInitialized;
 
   @Unique
   private static SpawningZone.BlockData cobblemonPatches$darkStoneData;
@@ -68,7 +68,7 @@ public abstract class CobblemonSpawningZoneGeneratorMixin {
 
   @Unique
   private static void cobblemonPatches$ensureBlockDataCache() {
-    if (cobblemonPatches$airBlockData != null) {
+    if (cobblemonPatches$cacheInitialized) {
       return;
     }
     BlockState air = Blocks.AIR.defaultBlockState();
@@ -83,10 +83,10 @@ public abstract class CobblemonSpawningZoneGeneratorMixin {
     cobblemonPatches$airState = air;
     cobblemonPatches$stoneState = stone;
     cobblemonPatches$deepslateState = deepslate;
-    cobblemonPatches$defaultAirData = table[0];
     cobblemonPatches$darkStoneData = new SpawningZone.BlockData(stone, 0, 0);
     cobblemonPatches$darkDeepslateData = new SpawningZone.BlockData(deepslate, 0, 0);
     cobblemonPatches$airBlockData = table;
+    cobblemonPatches$cacheInitialized = true;
   }
 
   @Inject(method = "generate", at = @At("HEAD"), cancellable = true)
@@ -251,9 +251,9 @@ public abstract class CobblemonSpawningZoneGeneratorMixin {
       int height,
       int lz
   ) {
-    SpawningZone.BlockData defaultAir = cobblemonPatches$defaultAirData;
+    SpawningZone.BlockData darkStone = cobblemonPatches$darkStoneData;
     for (int ly = 0; ly < height; ly++) {
-      blocksX[ly][lz] = defaultAir;
+      blocksX[ly][lz] = darkStone;
     }
   }
 
@@ -274,7 +274,7 @@ public abstract class CobblemonSpawningZoneGeneratorMixin {
       int maxBuildHeight
   ) {
     pos.set(worldX, topY, worldZ);
-    boolean canSeeSky = world.canSeeSky(pos);
+    boolean canSeeSky = world.canSeeSkyFromBelowWater(pos);
     int colSkyLevel = maxBuildHeight;
 
     for (int y = topY; y >= baseY; y--) {

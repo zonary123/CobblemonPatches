@@ -1,97 +1,127 @@
 package org.kingpixel.cobblemonpatches.mixins.cobblemon.entity;
 
 import com.cobblemon.mod.common.Cobblemon;
-import com.cobblemon.mod.common.CobblemonMemories;
-import com.cobblemon.mod.common.api.events.CobblemonEvents;
-import com.cobblemon.mod.common.api.events.entity.PokemonEntitySaveToWorldEvent;
-import com.cobblemon.mod.common.block.entity.PokemonPastureBlockEntity;
+import com.cobblemon.mod.common.api.Priority;
+import com.cobblemon.mod.common.api.battles.model.PokemonBattle;
+import com.cobblemon.mod.common.api.storage.party.PlayerPartyStore;
+import com.cobblemon.mod.common.battles.BattleRegistry;
 import com.cobblemon.mod.common.entity.pokemon.PokemonEntity;
+import com.cobblemon.mod.common.platform.events.PlatformEvents;
 import com.cobblemon.mod.common.pokemon.Pokemon;
 import com.cobblemon.mod.common.pokemon.activestate.ActivePokemonState;
 import com.cobblemon.mod.common.pokemon.activestate.InactivePokemonState;
-import com.cobblemon.mod.common.api.battles.model.PokemonBattle;
-import com.cobblemon.mod.common.battles.BattleRegistry;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.architectury.event.events.common.TickEvent;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.Set;
+import kotlin.Unit;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.ai.memory.MemoryStatus;
 import net.minecraft.world.entity.animal.ShoulderRidingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
+import org.kingpixel.cobblemonpatches.util.CacheLifecycle;
 import org.kingpixel.cobblemonpatches.util.PokemonEntityUtils;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Overwrite;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import com.cobblemon.mod.common.pokemon.ai.FormPokemonBehaviour;
-import com.cobblemon.mod.common.pokemon.ai.MoveBehaviour;
-
-import java.util.Queue;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
-
 /**
- * Mixin into {@link PokemonEntity} optimizing persistence checks, deferred despawn processing
- * on server tick end, owner entity caching, and world saving logic.
+ * Mixin into {@link PokemonEntity} providing deferred despawn processing on server tick end
+ * (preventing ConcurrentModificationException in {@code stopSeenByPlayer}) and anti-duplication
+ * guards for orphaned or disconnecting player Pokémon.
  */
 @Mixin(PokemonEntity.class)
 public abstract class PokemonEntityMixin extends ShoulderRidingEntity {
 
-  @Unique private static final Queue<PokemonEntity> DESPAWN_QUEUE = new ConcurrentLinkedQueue<>();
+  @Unique private static final double cobblemonPatches$TRACKING_DISTANCE_SQR = 64.0 * 64.0;
+  @Unique private static final ArrayDeque<PokemonEntity> DESPAWN_QUEUE = new ArrayDeque<>();
+  @Unique private static final Set<PokemonEntity> cobblemonPatches$PENDING_BATTLE_DISCARD =
+      Collections.newSetFromMap(new IdentityHashMap<>());
+  @Unique private static int cobblemonPatches$battleCleanupTick = 0;
 
-  @Shadow private Pokemon pokemon;
-  @Shadow private PokemonPastureBlockEntity.Tethering tethering;
-  @Shadow public abstract FormPokemonBehaviour getBehaviour();
+  @Unique private boolean cobblemonPatches$pendingDiscard = false;
 
-
-  /**
-   * Protected entity constructor.
-   *
-   * @param entityType entity type definition
-   * @param world      world level
-   */
   protected PokemonEntityMixin(EntityType<? extends ShoulderRidingEntity> entityType, Level world) {
     super(entityType, world);
   }
 
   /**
-   * Evaluates if the Pokemon entity should persist, short-circuiting non-Combee species
-   * before querying brain memory states.
-   *
-   * @return true if entity is persistent
-   * @author MemencioPerez
-   * @reason The only Pokémon that should have these memories as of Cobblemon 1.7.1
-   * is Combee, so checking against the Species name should make for a faster route
-   * by short-circuiting
-   */
-  @Overwrite
-  public boolean isPersistenceRequired() {
-    return super.isPersistenceRequired()
-      || this.pokemon.getCanDropHeldItem$common() && !this.pokemon.getHeldItem$common().isEmpty()
-      || (this.pokemon.getSpecies().getName().equals("Combee") && (this.brain.checkMemory(CobblemonMemories.HIVE_LOCATION, MemoryStatus.VALUE_PRESENT)
-      || this.brain.checkMemory(CobblemonMemories.HIVE_COOLDOWN, MemoryStatus.VALUE_PRESENT)
-      || this.brain.checkMemory(CobblemonMemories.NEARBY_SACC_LEAVES, MemoryStatus.VALUE_PRESENT)));
-  }
-
-  /**
-   * Registers a server tick end listener to flush and safely discard queued despawning Pokemon entities.
+   * Registers server tick end, player quit, and server stop listeners on the main server thread.
    *
    * @param ci callback info
    */
   @Inject(method = "<clinit>", at = @At("TAIL"))
   private static void registerEndServerTickListener(CallbackInfo ci) {
+    CacheLifecycle.registerServerStopHook(() -> {
+      DESPAWN_QUEUE.clear();
+      cobblemonPatches$PENDING_BATTLE_DISCARD.clear();
+      cobblemonPatches$battleCleanupTick = 0;
+    });
+
+    PlatformEvents.SERVER_PLAYER_LOGOUT.subscribe(Priority.HIGHEST, event -> {
+      if (!CobblemonPatches.getConfig().isPokemonHeldItemDupeFixEnabled()) {
+        return Unit.INSTANCE;
+      }
+      PlayerPartyStore party = Cobblemon.INSTANCE.getStorage().getParty(event.getPlayer());
+      for (Pokemon pokemon : party) {
+        PokemonEntity entity = pokemon.getEntity();
+        if (entity != null && !entity.isRemoved() && entity.getTethering() == null) {
+          discardAndDeactivate(entity);
+        }
+      }
+      return Unit.INSTANCE;
+    });
+
     TickEvent.SERVER_POST.register(server -> {
       PokemonEntity pokemonEntity;
       while ((pokemonEntity = DESPAWN_QUEUE.poll()) != null) {
+        if (pokemonEntity.isRemoved()) {
+          continue;
+        }
         if (canSafelyDiscard(pokemonEntity)) {
           discardAndDeactivate(pokemonEntity);
+        } else if (pokemonEntity.getTethering() == null) {
+          ((PokemonEntityMixin) (Object) pokemonEntity).cobblemonPatches$pendingDiscard = false;
+          cobblemonPatches$PENDING_BATTLE_DISCARD.add(pokemonEntity);
+        } else {
+          ((PokemonEntityMixin) (Object) pokemonEntity).cobblemonPatches$pendingDiscard = false;
+        }
+      }
+
+      if (!cobblemonPatches$PENDING_BATTLE_DISCARD.isEmpty() && (++cobblemonPatches$battleCleanupTick % 20 == 0)) {
+        Iterator<PokemonEntity> iterator = cobblemonPatches$PENDING_BATTLE_DISCARD.iterator();
+        while (iterator.hasNext()) {
+          PokemonEntity pending = iterator.next();
+          if (pending == null || pending.isRemoved()) {
+            iterator.remove();
+            continue;
+          }
+          if (PokemonEntityUtils.isOrphanedPlayerPokemon(pending)) {
+            iterator.remove();
+            discardAndDeactivate(pending);
+            continue;
+          }
+          if (pending.getBattleId() == null && !pending.isBattling()) {
+            iterator.remove();
+            LivingEntity owner = pending.getOwner();
+            if (owner == null
+                || owner.level() != pending.level()
+                || pending.distanceToSqr(owner) > cobblemonPatches$TRACKING_DISTANCE_SQR) {
+              discardAndDeactivate(pending);
+            } else {
+              ((PokemonEntityMixin) (Object) pending).cobblemonPatches$pendingDiscard = false;
+            }
+          }
         }
       }
     });
@@ -99,18 +129,6 @@ public abstract class PokemonEntityMixin extends ShoulderRidingEntity {
 
   /**
    * Determines whether a Pokémon entity can safely be discarded from the world.
-   * <p>
-   * This check governs entity lifecycle state and prevents both softlocks and exploits:
-   * <ul>
-   *   <li>Prevents battle softlocks by ensuring entities in active battles are not removed
-   *       when chunk tracking stops or players walk away.</li>
-   *   <li>Prevents item duplication exploits and orphaned ghost entities by allowing immediate
-   *       purging of player-owned Pokémon whose owner has disconnected or changed servers.</li>
-   *   <li>Protects tethered pasture Pokémon from unintended removal.</li>
-   * </ul>
-   *
-   * @param entity the Pokémon entity to evaluate
-   * @return {@code true} if the entity can safely be discarded; {@code false} otherwise
    */
   @Unique
   private static boolean canSafelyDiscard(PokemonEntity entity) {
@@ -125,9 +143,7 @@ public abstract class PokemonEntityMixin extends ShoulderRidingEntity {
 
   /**
    * Safely discards a Pokémon entity, cleanly terminating any linked battle and resetting
-   * its Pokémon data state back to inactive.
-   *
-   * @param entity the Pokémon entity to discard and deactivate
+   * its Pokémon data state back to inactive only if that state still points to this exact entity.
    */
   @Unique
   private static void discardAndDeactivate(PokemonEntity entity) {
@@ -141,16 +157,16 @@ public abstract class PokemonEntityMixin extends ShoulderRidingEntity {
       entity.discard();
     }
     Pokemon poke = entity.getPokemon();
-    if (poke != null && poke.getState() instanceof ActivePokemonState) {
+    if (poke != null
+        && poke.getState() instanceof ActivePokemonState activeState
+        && activeState.getEntity() == entity) {
       poke.setState(new InactivePokemonState());
     }
   }
 
   /**
    * Periodically validates that player-owned party Pokemon entities do not linger in the world
-   * if their owner player has disconnected or switched servers.
-   *
-   * @param ci callback info
+   * if their owner player disconnected, switched servers, or reloaded a newer party store instance.
    */
   @Inject(method = "tick", at = @At("HEAD"))
   private void guardOrphanedPokemon(CallbackInfo ci) {
@@ -165,107 +181,50 @@ public abstract class PokemonEntityMixin extends ShoulderRidingEntity {
   }
 
   /**
+   * Blocks held/cosmetic item extraction or swaps on any orphaned, stale-store, or pending-discard
+   * PokemonEntity before the interaction can return a duplicate ItemStack to a player.
+   */
+  @Inject(method = "offerItem", at = @At("HEAD"), cancellable = true, remap = false)
+  private void cobblemonPatches$guardOfferItem(
+      Player player,
+      ItemStack stack,
+      boolean isCosmetic,
+      CallbackInfoReturnable<Boolean> cir
+  ) {
+    if (this.level().isClientSide() || !CobblemonPatches.getConfig().isPokemonHeldItemDupeFixEnabled()) {
+      return;
+    }
+    PokemonEntity self = (PokemonEntity) (Object) this;
+    if (this.cobblemonPatches$pendingDiscard || PokemonEntityUtils.isOrphanedPlayerPokemon(self)) {
+      discardAndDeactivate(self);
+      cir.setReturnValue(false);
+    }
+  }
+
+  /**
    * Defers entity removal by queuing the entity to be discarded at the end of the server world tick.
    *
-   * @param pokemonEntity pokemon entity to discard
-   * @param reason        removal reason
-   * @param original      wrapped method operation
    * @author MemencioPerez
-   * @reason This method shouldn't be calling Entity#remove, it can cause a
-   * ConcurrentModificationException under specific conditions. We're going
-   * to add the PokemonEntity to a queue that will be processed later in the
-   * Fabric END_WORLD_TICK event listener
+   * @reason Avoids ConcurrentModificationException during Entity#remove inside stopSeenByPlayer.
    */
-  @WrapOperation(method = "stopSeenByPlayer", at = @At(value = "INVOKE", target = "Lcom/cobblemon/mod/common/entity/pokemon/PokemonEntity;remove(Lnet/minecraft/world/entity/Entity$RemovalReason;)V"))
-  public void cobblemonpatches$doNotCallEntityRemove(PokemonEntity pokemonEntity, RemovalReason reason, Operation<Void> original) {
-    if (this.isRemoved()) return;
+  @WrapOperation(
+      method = "stopSeenByPlayer",
+      at = @At(
+          value = "INVOKE",
+          target = "Lcom/cobblemon/mod/common/entity/pokemon/PokemonEntity;remove(Lnet/minecraft/world/entity/Entity$RemovalReason;)V"
+      )
+  )
+  public void cobblemonpatches$doNotCallEntityRemove(
+      PokemonEntity pokemonEntity,
+      RemovalReason reason,
+      Operation<Void> original
+  ) {
+    if (this.isRemoved()) {
+      return;
+    }
+    if (canSafelyDiscard(pokemonEntity)) {
+      this.cobblemonPatches$pendingDiscard = true;
+    }
     DESPAWN_QUEUE.add(pokemonEntity);
-  }
-
-  @Unique private LivingEntity cobblemonpatches$cachedOwner = null;
-  @Unique private long cobblemonpatches$ownerCacheTick = -1;
-
-  /**
-   * Returns cached owner entity for the current server tick, avoiding expensive entity lookups.
-   *
-   * @param cir callback returnable with owner living entity
-   */
-  @Inject(method = "getOwner", at = @At("HEAD"), cancellable = true)
-  private void cobblemonpatches$fastGetOwner(CallbackInfoReturnable<LivingEntity> cir) {
-    if (this.pokemon == null || this.pokemon.isWild()) {
-      cir.setReturnValue(null);
-      return;
-    }
-    long currentTick = this.level().getGameTime();
-    if (this.cobblemonpatches$ownerCacheTick == currentTick
-      && this.cobblemonpatches$cachedOwner != null
-      && this.cobblemonpatches$cachedOwner.isAlive()
-      && !this.cobblemonpatches$cachedOwner.isRemoved()) {
-      cir.setReturnValue(this.cobblemonpatches$cachedOwner);
-      return;
-    }
-    this.cobblemonpatches$cachedOwner = this.pokemon.getOwnerEntity();
-    this.cobblemonpatches$ownerCacheTick = currentTick;
-    cir.setReturnValue(this.cobblemonpatches$cachedOwner);
-  }
-
-  /**
-   * Evaluates if the Pokemon entity should be saved to world data, firing save events when appropriate.
-   *
-   * @return true if entity should be persisted to world storage
-   * @author MemencioPerez
-   * @reason Remove unnecessary condition in PokemonEntity#shouldSave method
-   */
-  @Overwrite
-  public boolean shouldBeSaved() {
-    if (this.getOwnerUUID() == null
-      && !this.pokemon.isNPCOwned()
-      && (Cobblemon.INSTANCE.getConfig().getSavePokemonToWorld() || this.isPersistenceRequired())) {
-      var event = new PokemonEntitySaveToWorldEvent((PokemonEntity) (Object) this);
-      CobblemonEvents.POKEMON_ENTITY_SAVE_TO_WORLD.emit(event);
-      if (!event.isCanceled()) return true;
-    }
-
-    return this.tethering != null;
-  }
-
-
-
-  /**
-   * Throttles despawn evaluation to once every 20 ticks (1 Hz), matching CobblemonAgingDespawner's
-   * internal interval and saving redundant persistence memory queries on all other ticks.
-   *
-   * @param ci callback info
-   */
-  @Inject(method = "checkDespawn", at = @At("HEAD"), cancellable = true)
-  private void cobblemonpatches$throttleCheckDespawn(CallbackInfo ci) {
-    if (this.tickCount % 20 != 0) {
-      ci.cancel();
-    }
-  }
-
-  /**
-   * Optimizes onGround collision queries by fast-pathing unridden Pokemon,
-   * avoiding Kotlin riding supplier closures and controller queries on every physics step.
-   *
-   * @param cir callback returnable
-   */
-  @Inject(method = "onGround", at = @At("HEAD"), cancellable = true)
-  private void cobblemonpatches$fastOnGround(CallbackInfoReturnable<Boolean> cir) {
-    if (this.isVehicle()) {
-      return;
-    }
-    if (this.pokemon != null && isPureFlyer(this.getBehaviour())) {
-      cir.setReturnValue(false);
-      return;
-    }
-    cir.setReturnValue(((EntityAccessor) this).cobblemonpatches$isOnGround());
-  }
-
-  @Unique
-  private static boolean isPureFlyer(FormPokemonBehaviour behaviour) {
-    if (behaviour == null) return false;
-    MoveBehaviour moving = behaviour.getMoving();
-    return moving != null && !moving.getWalk().getCanWalk() && moving.getFly().getCanFly();
   }
 }

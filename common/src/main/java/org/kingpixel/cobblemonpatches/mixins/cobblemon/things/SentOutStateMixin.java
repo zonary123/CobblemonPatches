@@ -1,33 +1,32 @@
 package org.kingpixel.cobblemonpatches.mixins.cobblemon.things;
 
+import com.cobblemon.mod.common.entity.pokemon.PokemonEntity;
 import com.cobblemon.mod.common.pokemon.activestate.SentOutState;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import net.minecraft.server.MinecraftServer;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
 import org.spongepowered.asm.mixin.Mixin;
 
 /**
- * Mixin for {@link SentOutState} to ensure Pokémon recall operations run on the main server thread.
- * <p>
- * Calling recall asynchronously from network packet threads or background routines can result in
- * race conditions during entity removal or Pokémon state transitions. This mixin marshals the recall
- * call back to the main thread.
- * </p>
- *
- * @author Carlos Varas Alonso
+ * Fallback main-thread guard for direct off-thread {@link SentOutState#recall()} invocations.
+ * Standard {@code Pokemon.recall()} calls are marshaled atomically at {@code PokemonMixin} so state
+ * transition and entity discard execute together on the main server thread.
  */
 @Mixin(value = SentOutState.class, remap = false)
 public abstract class SentOutStateMixin {
 
-  /**
-   * Wraps the recall operation to schedule execution on the main server thread if called off-thread.
-   *
-   * @param original The original recall operation.
-   */
   @WrapMethod(method = "recall")
   private void ensureMain(Operation<Void> original) {
-    if (CobblemonPatches.server != null && !CobblemonPatches.server.isSameThread()) {
-      CobblemonPatches.server.execute(original::call);
+    MinecraftServer server = CobblemonPatches.server;
+    if (server != null && server.isRunning() && !server.isSameThread()) {
+      SentOutState self = (SentOutState) (Object) this;
+      PokemonEntity expectedEntity = self.getEntity();
+      server.execute(() -> {
+        if (self.getEntity() == expectedEntity) {
+          original.call();
+        }
+      });
       return;
     }
 

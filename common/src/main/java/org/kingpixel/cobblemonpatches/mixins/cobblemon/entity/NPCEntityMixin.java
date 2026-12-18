@@ -13,10 +13,8 @@ import com.mojang.authlib.ProfileLookupCallback;
 import com.mojang.authlib.minecraft.MinecraftProfileTexture;
 import com.mojang.authlib.minecraft.MinecraftProfileTextures;
 import com.mojang.authlib.yggdrasil.ProfileResult;
-import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
 import net.minecraft.Util;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.Level;
@@ -27,22 +25,27 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLConnection;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.server.players.GameProfileCache;
+import org.kingpixel.cobblemonpatches.util.CacheLifecycle;
 
 /**
- * Mixin into {@link NPCEntity} providing asynchronous skin downloading,
- * Caffeine profile texture caching, and per-tick player visibility memoization.
+ * Mixin into {@link NPCEntity} providing asynchronous skin downloading
+ * and Caffeine profile texture caching to prevent main-thread HTTP stalls.
  */
 @Mixin(value = NPCEntity.class, remap = false)
 public abstract class NPCEntityMixin extends AgeableMob {
@@ -59,6 +62,9 @@ public abstract class NPCEntityMixin extends AgeableMob {
   /**
    * Caffeine cache storing resolved {@link NPCPlayerTexture} by lowercase player username.
    */
+  @Unique
+  private static final int cobblemonpatches$MAX_TEXTURE_BYTES = 2 * 1024 * 1024;
+
   @Unique
   private static final Cache<String, NPCPlayerTexture> cobblemonpatches$PROFILE_TEXTURE_CACHE = Caffeine.newBuilder()
     .maximumSize(500)
@@ -80,11 +86,13 @@ public abstract class NPCEntityMixin extends AgeableMob {
   @Unique
   private static final ConcurrentHashMap<String, CompletableFuture<NPCPlayerTexture>> cobblemonpatches$PENDING_LOOKUPS = new ConcurrentHashMap<>();
 
-  @Unique
-  private long cobblemonpatches$lastHideCheckTick = -1L;
-
-  @Unique
-  private final Object2BooleanOpenHashMap<UUID> cobblemonpatches$playerHideCache = new Object2BooleanOpenHashMap<>();
+  static {
+    CacheLifecycle.registerServerStopHook(() -> {
+      cobblemonpatches$PROFILE_TEXTURE_CACHE.invalidateAll();
+      cobblemonpatches$URI_CACHE.invalidateAll();
+      cobblemonpatches$PENDING_LOOKUPS.clear();
+    });
+  }
 
   /**
    * Protected entity constructor.
@@ -127,19 +135,29 @@ public abstract class NPCEntityMixin extends AgeableMob {
       return;
     }
 
-    cobblemonpatches$PENDING_LOOKUPS.computeIfAbsent(cacheKey, key -> cobblemonpatches$fetchPlayerTextureAsync(currentServer, trimmedName, key))
-      .thenAccept(npcTexture -> {
-        if (npcTexture != null) {
-          currentServer.execute(() -> {
-            if (this.isAlive() && !this.isRemoved()) {
-              if (CobblemonPatches.getConfig().isDebug()) {
-                CobblemonPatches.LOGGER.info("[NPCEntity] Applied asynchronously fetched texture for '{}'", trimmedName);
-              }
-              cobblemonpatches$applyTexture(npcTexture, trimmedName);
+    CompletableFuture<NPCPlayerTexture> newFuture = new CompletableFuture<>();
+    CompletableFuture<NPCPlayerTexture> existing = cobblemonpatches$PENDING_LOOKUPS.putIfAbsent(cacheKey, newFuture);
+    CompletableFuture<NPCPlayerTexture> activeFuture;
+    if (existing != null) {
+      activeFuture = existing;
+    } else {
+      activeFuture = newFuture;
+      newFuture.whenComplete((res, err) -> cobblemonpatches$PENDING_LOOKUPS.remove(cacheKey, newFuture));
+      cobblemonpatches$fetchPlayerTextureAsync(currentServer, trimmedName, cacheKey, newFuture);
+    }
+
+    activeFuture.thenAccept(npcTexture -> {
+      if (npcTexture != null) {
+        currentServer.execute(() -> {
+          if (this.isAlive() && !this.isRemoved()) {
+            if (CobblemonPatches.getConfig().isDebug()) {
+              CobblemonPatches.LOGGER.info("[NPCEntity] Applied asynchronously fetched texture for '{}'", trimmedName);
             }
-          });
-        }
-      });
+            cobblemonpatches$applyTexture(npcTexture, trimmedName);
+          }
+        });
+      }
+    });
   }
 
   /**
@@ -168,9 +186,13 @@ public abstract class NPCEntityMixin extends AgeableMob {
     }
 
     MinecraftServer currentServer = this.getServer();
+    if (currentServer == null) {
+      return;
+    }
+
     CompletableFuture.runAsync(() -> {
       byte[] bytes = cobblemonpatches$getOrDownloadUriBytes(uri, urlStr);
-      if (bytes != null && currentServer != null) {
+      if (bytes != null && currentServer.isRunning()) {
         currentServer.execute(() -> {
           if (this.isAlive() && !this.isRemoved()) {
             cobblemonpatches$applyModelAndAspects(bytes, model);
@@ -186,58 +208,65 @@ public abstract class NPCEntityMixin extends AgeableMob {
    * @param server   Minecraft server instance
    * @param username player username
    * @param cacheKey lowercase cache key
-   * @return future delivering the resolved texture or null
+   * @param future   completion future already registered in {@code PENDING_LOOKUPS}
    */
   @Unique
-  private static CompletableFuture<NPCPlayerTexture> cobblemonpatches$fetchPlayerTextureAsync(
+  private static void cobblemonpatches$fetchPlayerTextureAsync(
     MinecraftServer server,
     String username,
-    String cacheKey
+    String cacheKey,
+    CompletableFuture<NPCPlayerTexture> future
   ) {
-    CompletableFuture<NPCPlayerTexture> future = new CompletableFuture<>();
+    CompletableFuture<Optional<GameProfile>> profileLookup;
+    GameProfileCache profileCache = server.getProfileCache();
+    if (profileCache != null) {
+      profileLookup = profileCache.getAsync(username);
+    } else {
+      profileLookup = CompletableFuture.completedFuture(Optional.empty());
+    }
 
-    CompletableFuture.runAsync(() -> {
+    profileLookup.whenCompleteAsync((cachedProfile, throwable) -> {
       try {
-        Optional<GameProfile> cachedProfile = server.getProfileCache() != null
-          ? server.getProfileCache().get(username)
-          : Optional.empty();
+        if (throwable == null && cachedProfile != null && cachedProfile.isPresent()) {
+          if (cobblemonpatches$tryResolveProfileTextures(server, cachedProfile.get(), username, cacheKey, future)) {
+            return;
+          }
+        }
 
-        if (cachedProfile.isPresent()) {
-          cobblemonpatches$resolveProfileTextures(server, cachedProfile.get(), username, cacheKey, future);
-        } else {
-          server.getProfileRepository().findProfilesByNames(new String[]{username}, new ProfileLookupCallback() {
-            @Override
-            public void onProfileLookupSucceeded(GameProfile profile) {
-              cobblemonpatches$resolveProfileTextures(server, profile, username, cacheKey, future);
+        AtomicBoolean callbackInvoked = new AtomicBoolean(false);
+        server.getProfileRepository().findProfilesByNames(new String[]{username}, new ProfileLookupCallback() {
+          @Override
+          public void onProfileLookupSucceeded(GameProfile profile) {
+            callbackInvoked.set(true);
+            if (!cobblemonpatches$tryResolveProfileTextures(server, profile, username, cacheKey, future)) {
+              future.complete(null);
             }
+          }
 
-            @Override
-            public void onProfileLookupFailed(String profileName, Exception exception) {
-              Cobblemon.LOGGER.error("Unable to load texture for game profile name: {}", username, exception);
-              cobblemonpatches$failPendingLookup(cacheKey, future);
-            }
-          });
+          @Override
+          public void onProfileLookupFailed(String profileName, Exception exception) {
+            callbackInvoked.set(true);
+            Cobblemon.LOGGER.error("Unable to load texture for game profile name: {}", username, exception);
+            future.complete(null);
+          }
+        });
+        if (!callbackInvoked.get() && !future.isDone()) {
+          future.complete(null);
         }
       } catch (Exception e) {
         Cobblemon.LOGGER.error("Exception during profile lookup for game profile name: {}", username, e);
-        cobblemonpatches$failPendingLookup(cacheKey, future);
+        future.complete(null);
       }
     }, Util.ioPool());
-
-    return future;
   }
 
   /**
    * Downloads and constructs an {@link NPCPlayerTexture} from a Mojang session profile result.
    *
-   * @param server   Minecraft server
-   * @param profile  game profile
-   * @param username player username
-   * @param cacheKey lowercase cache key
-   * @param future   completion future
+   * @return {@code true} if resolved and completed successfully, {@code false} otherwise
    */
   @Unique
-  private static void cobblemonpatches$resolveProfileTextures(
+  private static boolean cobblemonpatches$tryResolveProfileTextures(
     MinecraftServer server,
     GameProfile profile,
     String username,
@@ -247,17 +276,15 @@ public abstract class NPCEntityMixin extends AgeableMob {
     try {
       ProfileResult profileResult = server.getSessionService().fetchProfile(profile.getId(), false);
       if (profileResult == null || profileResult.profile() == null) {
-        Cobblemon.LOGGER.error("Failed to fetch profile for game profile name: {}", username);
-        cobblemonpatches$failPendingLookup(cacheKey, future);
-        return;
+        Cobblemon.LOGGER.warn("Failed to fetch session profile for game profile name: {}", username);
+        return false;
       }
 
       MinecraftProfileTextures textures = server.getSessionService().getTextures(profileResult.profile());
       MinecraftProfileTexture skin = textures.skin();
       if (skin == null || skin.getUrl() == null) {
         Cobblemon.LOGGER.warn("No skin texture found for game profile name: {}", username);
-        cobblemonpatches$failPendingLookup(cacheKey, future);
-        return;
+        return false;
       }
 
       NPCPlayerModelType model = cobblemonpatches$parseModelType(skin.getMetadata("model"));
@@ -266,14 +293,13 @@ public abstract class NPCEntityMixin extends AgeableMob {
       if (textureBytes != null && textureBytes.length > 0) {
         NPCPlayerTexture npcTexture = new NPCPlayerTexture(textureBytes, model);
         cobblemonpatches$PROFILE_TEXTURE_CACHE.put(cacheKey, npcTexture);
-        cobblemonpatches$PENDING_LOOKUPS.remove(cacheKey);
         future.complete(npcTexture);
-      } else {
-        cobblemonpatches$failPendingLookup(cacheKey, future);
+        return true;
       }
+      return false;
     } catch (Exception e) {
       Cobblemon.LOGGER.error("Error resolving profile textures for game profile name: {}", username, e);
-      cobblemonpatches$failPendingLookup(cacheKey, future);
+      return false;
     }
   }
 
@@ -316,36 +342,102 @@ public abstract class NPCEntityMixin extends AgeableMob {
   }
 
   /**
-   * Cleans pending lookup state and completes future with null on failure.
-   *
-   * @param cacheKey cache key
-   * @param future   completable future
-   */
-  @Unique
-  private static void cobblemonpatches$failPendingLookup(String cacheKey, CompletableFuture<NPCPlayerTexture> future) {
-    cobblemonpatches$PENDING_LOOKUPS.remove(cacheKey);
-    future.complete(null);
-  }
-
-  /**
-   * Synchronously downloads raw texture bytes over HTTP connection.
+   * Synchronously downloads raw texture bytes over HTTP/HTTPS after blocking local/private network
+   * addresses, rejecting non-200 HTTP responses (such as 3xx redirects), and capping maximum
+   * response size to prevent SSRF, local file read, corrupt HTML caching, and OOM DoS.
    *
    * @param uri download target URI
    * @return raw byte content or null
    */
   @Unique
   private static byte[] cobblemonpatches$downloadTextureBytes(URI uri) {
+    HttpURLConnection httpConnection = null;
     try {
+      String scheme = uri.getScheme();
+      if (scheme == null || (!scheme.equalsIgnoreCase("https") && !scheme.equalsIgnoreCase("http"))) {
+        Cobblemon.LOGGER.warn("Blocked disallowed NPC texture URI scheme: {}", uri);
+        return null;
+      }
+
+      String host = uri.getHost();
+      if (host == null || host.isBlank()) {
+        return null;
+      }
+
+      for (InetAddress address : InetAddress.getAllByName(host)) {
+        if (cobblemonpatches$isPrivateOrReservedAddress(address)) {
+          Cobblemon.LOGGER.warn("Blocked private/local NPC texture URI host: {}", host);
+          return null;
+        }
+      }
+
       URLConnection connection = uri.toURL().openConnection();
       connection.setConnectTimeout(5000);
       connection.setReadTimeout(5000);
+      if (connection instanceof HttpURLConnection http) {
+        httpConnection = http;
+        httpConnection.setInstanceFollowRedirects(false);
+        int responseCode = httpConnection.getResponseCode();
+        if (responseCode != HttpURLConnection.HTTP_OK) {
+          Cobblemon.LOGGER.warn("Rejected non-200 HTTP status ({}) for NPC texture URI: {}", responseCode, uri);
+          return null;
+        }
+      }
+
+      long contentLength = connection.getContentLengthLong();
+      if (contentLength > cobblemonpatches$MAX_TEXTURE_BYTES) {
+        Cobblemon.LOGGER.warn("Blocked oversized NPC texture ({} bytes) from URI: {}", contentLength, uri);
+        return null;
+      }
+
       try (InputStream in = connection.getInputStream()) {
-        return in.readAllBytes();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+          total += read;
+          if (total > cobblemonpatches$MAX_TEXTURE_BYTES) {
+            Cobblemon.LOGGER.warn("Aborted oversized NPC texture download (> {} bytes) from URI: {}", cobblemonpatches$MAX_TEXTURE_BYTES, uri);
+            return null;
+          }
+          out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
       }
     } catch (Exception e) {
       Cobblemon.LOGGER.error("Failed to download texture bytes from URI: {}", uri, e);
       return null;
+    } finally {
+      if (httpConnection != null) {
+        httpConnection.disconnect();
+      }
     }
+  }
+
+  @Unique
+  private static boolean cobblemonpatches$isPrivateOrReservedAddress(InetAddress address) {
+    if (address.isAnyLocalAddress()
+        || address.isLoopbackAddress()
+        || address.isLinkLocalAddress()
+        || address.isSiteLocalAddress()
+        || address.isMulticastAddress()) {
+      return true;
+    }
+
+    byte[] raw = address.getAddress();
+    if (raw.length == 4) {
+      int b0 = raw[0] & 0xFF;
+      int b1 = raw[1] & 0xFF;
+      // Carrier-grade NAT 100.64.0.0/10
+      return b0 == 100 && (b1 >= 64 && b1 <= 127);
+    }
+    if (address instanceof Inet6Address && raw.length == 16) {
+      int b0 = raw[0] & 0xFF;
+      // IPv6 Unique Local Address (fc00::/7)
+      return (b0 & 0xFE) == 0xFC;
+    }
+    return false;
   }
 
   /**
@@ -373,40 +465,5 @@ public abstract class NPCEntityMixin extends AgeableMob {
     this.getAppliedAspects().add("model-" + model.name().toLowerCase(Locale.ROOT));
     this.getEntityData().set(NPCEntity.Companion.getNPC_PLAYER_TEXTURE(), new NPCPlayerTexture(bytes, model));
     this.updateAspects();
-  }
-
-  /**
-   * Returns per-tick memoized visibility decision for the player if available.
-   *
-   * @param player player to evaluate
-   * @param cir    callback returnable
-   */
-  @Inject(method = "shouldHideFrom", at = @At("HEAD"), cancellable = true, remap = false)
-  private void cobblemonPatches$cachedShouldHideFrom(ServerPlayer player, CallbackInfoReturnable<Boolean> cir) {
-    if (player == null) {
-      cir.setReturnValue(false);
-      return;
-    }
-
-    long currentTick = this.level().getGameTime();
-    if (this.cobblemonpatches$lastHideCheckTick != currentTick) {
-      this.cobblemonpatches$lastHideCheckTick = currentTick;
-      this.cobblemonpatches$playerHideCache.clear();
-    } else if (this.cobblemonpatches$playerHideCache.containsKey(player.getUUID())) {
-      cir.setReturnValue(this.cobblemonpatches$playerHideCache.getBoolean(player.getUUID()));
-    }
-  }
-
-  /**
-   * Caches calculated player visibility for the remainder of the current server tick.
-   *
-   * @param player player evaluated
-   * @param cir    callback returnable
-   */
-  @Inject(method = "shouldHideFrom", at = @At("RETURN"), remap = false)
-  private void cobblemonPatches$cacheShouldHideFrom(ServerPlayer player, CallbackInfoReturnable<Boolean> cir) {
-    if (player != null) {
-      this.cobblemonpatches$playerHideCache.put(player.getUUID(), cir.getReturnValueZ());
-    }
   }
 }

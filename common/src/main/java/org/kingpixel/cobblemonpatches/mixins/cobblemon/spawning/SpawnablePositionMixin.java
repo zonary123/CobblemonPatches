@@ -13,11 +13,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.function.Function;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Defers MoLangRuntime and QueryStruct initialization on SpawnablePosition until getRuntime()
@@ -109,8 +108,12 @@ public abstract class SpawnablePositionMixin {
     return cobblemonPatches$SENTINEL_STRUCT;
   }
 
-  @Inject(method = "getRuntime", at = @At("HEAD"), cancellable = true)
-  private void cobblemonPatches$getLazyRuntime(CallbackInfoReturnable<MoLangRuntime> cir) {
+  /**
+   * @author CobblemonPatches
+   * @reason Lazily initializes MoLangRuntime without CallbackInfoReturnable allocation overhead.
+   */
+  @Overwrite
+  public MoLangRuntime getRuntime() {
     MoLangRuntime runtime = this.cobblemonPatches$lazyRuntime;
     if (runtime == null) {
       SpawnablePosition self = (SpawnablePosition) (Object) this;
@@ -118,23 +121,23 @@ public abstract class SpawnablePositionMixin {
       runtime.getEnvironment().query.addFunction("spawnable_position", params -> self.getOrSetupStruct());
       this.cobblemonPatches$lazyRuntime = runtime;
     }
-    cir.setReturnValue(runtime);
+    return runtime;
   }
 
   /**
-   * Avoids allocating a capturing lambda, ArrayList iterator, and Boolean boxing on every
-   * SpawnDetail x SpawnablePosition preFilter evaluation.
+   * @author CobblemonPatches
+   * @reason Avoids CallbackInfoReturnable, capturing lambda, ArrayList iterator, and Boolean boxing
+   *         on every SpawnDetail x SpawnablePosition preFilter evaluation.
    */
-  @Inject(method = "preFilter", at = @At("HEAD"), cancellable = true)
-  private void cobblemonPatches$fastPreFilter(SpawnDetail detail, CallbackInfoReturnable<Boolean> cir) {
+  @Overwrite
+  public boolean preFilter(SpawnDetail detail) {
     SpawnablePosition self = (SpawnablePosition) (Object) this;
     List<SpawningInfluence> influences = self.getInfluences();
     for (int i = 0; i < influences.size(); i++) {
       if (!influences.get(i).affectSpawnable(detail, self)) {
-        cir.setReturnValue(false);
-        return;
+        return false;
       }
     }
-    cir.setReturnValue(self.getCause().affectSpawnable(detail, self));
+    return self.getCause().affectSpawnable(detail, self);
   }
 }
