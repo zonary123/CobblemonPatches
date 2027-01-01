@@ -5,7 +5,7 @@ import com.cobblemon.mod.common.client.net.gui.SetActiveTMPacketHandler;
 import com.cobblemon.mod.common.net.messages.client.ui.SetActiveTMPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import org.kingpixel.cobblemonpatches.util.TMObtainMethodUtils;
+import org.kingpixel.cobblemonpatches.tms.TMObtainMethodUtils;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;

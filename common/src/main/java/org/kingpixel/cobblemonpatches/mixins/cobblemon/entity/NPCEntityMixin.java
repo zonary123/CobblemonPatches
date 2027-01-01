@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.server.players.GameProfileCache;
-import org.kingpixel.cobblemonpatches.util.CacheLifecycle;
+import org.kingpixel.cobblemonpatches.cache.CacheLifecycle;
 
 /**
  * Mixin into {@link NPCEntity} providing asynchronous skin downloading

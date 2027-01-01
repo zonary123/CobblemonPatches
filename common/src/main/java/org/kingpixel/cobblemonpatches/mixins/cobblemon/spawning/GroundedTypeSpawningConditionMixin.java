@@ -6,7 +6,7 @@ import com.cobblemon.mod.common.api.spawning.position.GroundedSpawnablePosition;
 import java.util.List;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.block.Block;
-import org.kingpixel.cobblemonpatches.util.FastAreaSpawningCondition;
+import org.kingpixel.cobblemonpatches.spawning.FastAreaSpawningCondition;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;

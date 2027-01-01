@@ -7,7 +7,7 @@
 ## 📌 Key Highlights
  
 - 🚀 **High-Impact Optimizations**: Drastically cuts CPU usage and tick times across Spawning rules, Campfire, Berry Blocks, PC storage, Pasture Blocks, Showdown IDs, MoveSet, and EVs serialization.
-- ⚔️ **Battle Softlock Prevention & Turn Timer**: Eliminates AI freezes, packet race conditions, ghost battle locks, and includes a configurable Action Bar turn countdown with auto-move selection.
+- ⚔️ **Battle Softlock Prevention**: Addresses AI freezes, packet race conditions, and ghost battle locks.
 - 🛡️ **Anti-Lag & Exploit Protection**: Eliminates snowball accumulation exploits (e.g. 100k+ lingering entities) and container duplication exploits.
 - 👤 **Asynchronous NPC Skins**: Background skin downloading and two-tier caching eliminates 1-2 second server freezes when quest/trainer NPCs spawn.
 - ⏱️ **Smooth Background Autosave**: Spreads player party and PC serialization across ticks, completely eliminating periodic 600ms+ autosave lag spikes.
@@ -23,7 +23,7 @@ For a detailed technical breakdown of every patch, see [`FIXEDS.md`](FIXEDS.md).
  
 ### ⚔️ Battle Stability & Freeze Fixes
 * **🛡️ AI Choice Softlock Fix**: Fixed uninvoked Kotlin lambda bug when `request == null`, preventing AI/wild Pokémon from hanging turns.
-* **🛑 Anti-Deadlock Watchdog**: Automatically recovers and terminates battles that remain stuck for over 120 seconds.
+* **🛑 Wild Battle Flee Checks**: Prevents false escapes during capture and after the last wild Pokémon faints.
 * **👥 Thread-Safe Packets**: Enforces main server thread execution for `BattleSelectActionsHandler` and `ChallengeResponseHandler`.
 * **🔒 Battle Registry & Despawn Safety**: Eliminates ghost battle states and prevents battling entities from being discarded by despawn queues.
  
@@ -61,15 +61,12 @@ For a detailed technical breakdown of every patch, see [`FIXEDS.md`](FIXEDS.md).
 ```json
 {
   "debug": false,
-  "battleInactivityTimeoutSeconds": 120,
-  "battleInactivityTimeoutMessage": "&cBattle timed out due to inactivity.",
   "autosaveStoresPerTick": 2,
   "enableTMObtainMethodPatch": true
 }
 ```
 
 > [!NOTE]
-> Set `battleInactivityTimeoutSeconds` to `0` or `-1` to disable the battle inactivity timeout completely.
 > Set `enableTMObtainMethodPatch` to `false` to disable TM `obtainMethods` enforcement and dynamic passive TM syncing.
  
 ---

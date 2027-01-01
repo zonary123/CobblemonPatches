@@ -6,11 +6,11 @@
 
 ### Added
 
+- **Config Reload Command**: Added the `/cobblemonpatches reload` admin command so server staff can reload `cobblemonpatches.json` without restarting the server (disabling protections takes effect immediately; re-enabling a protection that was off at startup still requires a restart).
 - **Configurable Saccharine Leaves Bone Meal Prevention**: Added a new `disableSaccharineLeavesBonemeal` option (enabled by default in `cobblemonpatches.json`) that stops players and dispensers from using Bone Meal on Saccharine Leaves to farm infinite honey, while keeping Combee and bee pollination working normally.
 
 ### Fixed
 
-- **Level-Scaled Battles Ending Instantly**: Fixed an issue where level-adjusted battles (such as level 50 or level 100 single and double battles) ended immediately on start when the Pokémon held-item dupe protection (`enablePokemonHeldItemDupeFix`) was enabled.
 - **Pistons Destroying Moved Blocks**: Fixed an issue where enabling piston dupe protection (`enablePistonDupeFix`) could cause pistons to delete blocks they pushed or pulled, including when running alongside other anti-dupe mods like PandaAntiDupe.
 
 ## [1.2.12] - 18-12-2026

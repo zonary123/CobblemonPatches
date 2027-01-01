@@ -4,7 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.entity.Entity;
-import org.kingpixel.cobblemonpatches.PatchesUtil;
+import org.kingpixel.cobblemonpatches.core.PatchesUtil;
 import org.spongepowered.asm.mixin.Mixin;
 
 /**

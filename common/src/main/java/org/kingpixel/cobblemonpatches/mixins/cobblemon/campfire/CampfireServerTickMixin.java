@@ -2,14 +2,13 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.campfire;
 
 import com.cobblemon.mod.common.block.campfirepot.CampfireBlock;
 import com.cobblemon.mod.common.block.entity.CampfireBlockEntity;
-import java.util.Objects;
 import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
-import org.kingpixel.cobblemonpatches.PatchesUtil;
-import org.kingpixel.cobblemonpatches.util.CacheLifecycle;
+import org.kingpixel.cobblemonpatches.cache.CampfireRecipeCache;
+import org.kingpixel.cobblemonpatches.cache.CacheLifecycle;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -24,13 +23,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = CampfireBlockEntity.Companion.class, remap = false)
 public abstract class CampfireServerTickMixin {
 
-  /**
-   * Main-thread cache per campfire entity.
-   * Value array: [0] = Long fingerprint (items, counts, components, lid state),
-   * [1] = Boolean.TRUE if a recipe is active, else null.
-   */
   @Unique
-  private static final WeakHashMap<CampfireBlockEntity, Object[]> RECIPE_CACHE = new WeakHashMap<>();
+  private static final WeakHashMap<CampfireBlockEntity, CampfireRecipeCache> RECIPE_CACHE = new WeakHashMap<>();
 
   @Unique
   private static int cobblemonPatches$lastReloadGeneration = -1;
@@ -62,35 +56,18 @@ public abstract class CampfireServerTickMixin {
     }
 
     CampfireBlockEntityAccessor accessor = (CampfireBlockEntityAccessor) (Object) entity;
-    if (Objects.isNull(accessor)) {
-      PatchesUtil.LOGGER.error("CampfireBlockEntityAccessor is null for entity at {} in world {}", pos, world);
-      return;
-    }
-
     boolean lidClosed = state.getValue(CampfireBlock.Companion.getLID());
     int progress = accessor.cobblemonPatches$getCookingProgress();
     int totalTime = accessor.cobblemonPatches$getCookingTotalTime();
 
-    if (lidClosed && progress > 0 && progress + 2 < totalTime) {
-      long fingerprint = cobblemonPatches$computeFingerprint(entity, true);
-      Object[] cached = RECIPE_CACHE.get(entity);
-
-      if (cached == null || (long) cached[0] != fingerprint || cached[1] != Boolean.TRUE) {
-        return;
-      }
-
+    long fingerprint = cobblemonPatches$computeFingerprint(entity, lidClosed);
+    CampfireRecipeCache cache = RECIPE_CACHE.computeIfAbsent(entity, ignored -> new CampfireRecipeCache());
+    CampfireRecipeCache.Action action = cache.beginTick(fingerprint, lidClosed, progress, totalTime);
+    if (action == CampfireRecipeCache.Action.ADVANCE) {
       accessor.cobblemonPatches$setCookingProgress(progress + 2);
-      ci.cancel();
-      return;
     }
-
-    if (progress == 0) {
-      long fingerprint = cobblemonPatches$computeFingerprint(entity, lidClosed);
-      Object[] cached = RECIPE_CACHE.get(entity);
-      if (cached != null && (long) cached[0] == fingerprint && cached[1] == null) {
-        ci.cancel();
-        return;
-      }
+    if (action != CampfireRecipeCache.Action.CHECK_RECIPE) {
+      ci.cancel();
     }
   }
 
@@ -106,26 +83,15 @@ public abstract class CampfireServerTickMixin {
       return;
     }
 
-    CampfireBlockEntityAccessor accessor = (CampfireBlockEntityAccessor) (Object) entity;
-    if (Objects.isNull(accessor)) {
-      PatchesUtil.LOGGER.error("CampfireBlockEntityAccessor is null for entity at {} in world {}", pos, world);
+    CampfireRecipeCache cache = RECIPE_CACHE.get(entity);
+    if (cache == null) {
       return;
     }
 
+    CampfireBlockEntityAccessor accessor = (CampfireBlockEntityAccessor) (Object) entity;
     boolean lidClosed = entity.getBlockState().getValue(CampfireBlock.Companion.getLID());
     long fingerprint = cobblemonPatches$computeFingerprint(entity, lidClosed);
-    int currentProgress = accessor.cobblemonPatches$getCookingProgress();
-    boolean hasRecipe = currentProgress > 0;
-
-    if (!hasRecipe) {
-      Object[] previousCache = RECIPE_CACHE.get(entity);
-      if (previousCache != null && previousCache[1] == Boolean.TRUE) {
-        RECIPE_CACHE.remove(entity);
-        return;
-      }
-    }
-
-    RECIPE_CACHE.put(entity, new Object[]{fingerprint, hasRecipe ? Boolean.TRUE : null});
+    cache.endTick(fingerprint, accessor.cobblemonPatches$getCookingProgress());
   }
 
   @Unique

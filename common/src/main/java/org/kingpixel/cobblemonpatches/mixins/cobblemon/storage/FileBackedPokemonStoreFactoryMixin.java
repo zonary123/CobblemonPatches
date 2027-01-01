@@ -60,53 +60,53 @@ public abstract class FileBackedPokemonStoreFactoryMixin {
     int targetTicks = 20 * saveIntervalSeconds;
 
     if (self.passedTicks >= targetTicks && self.cobblemonPatches$pendingBatch.isEmpty()) {
-      if (!self.dirtyStores.isEmpty()) {
-        self.cobblemonPatches$pendingBatch.addAll(self.dirtyStores);
-      }
+      self.cobblemonPatches$pendingBatch.addAll(self.dirtyStores);
       self.passedTicks = 0;
     }
 
     if (!self.cobblemonPatches$pendingBatch.isEmpty()) {
-      RegistryAccess registryManager = it.getServer().registryAccess();
-      int maxSaves = Math.max(1, CobblemonPatches.getConfig().getAutosaveStoresPerTick());
-      int attemptedThisTick = 0;
-      Set<PokemonStore<?>> attemptedStores = Collections.newSetFromMap(new IdentityHashMap<>());
+      self.cobblemonPatches$savePendingStores(it.getServer().registryAccess());
+    }
+    cir.setReturnValue(Unit.INSTANCE);
+  }
 
-      while (attemptedThisTick < maxSaves && !self.cobblemonPatches$pendingBatch.isEmpty()) {
-        PokemonStore<?> store = self.cobblemonPatches$pendingBatch.poll();
-        if (store == null || !self.dirtyStores.contains(store) || attemptedStores.contains(store)) {
+  @Unique
+  private void cobblemonPatches$savePendingStores(RegistryAccess registryManager) {
+    int maxSaves = Math.max(1, CobblemonPatches.getConfig().getAutosaveStoresPerTick());
+    Set<PokemonStore<?>> attemptedStores = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    while (attemptedStores.size() < maxSaves && !cobblemonPatches$pendingBatch.isEmpty()) {
+      PokemonStore<?> store = cobblemonPatches$pendingBatch.removeFirst();
+      if (!dirtyStores.contains(store) || attemptedStores.contains(store)) {
+        continue;
+      }
+
+      UUID ownerUuid = store.getUuid();
+      List<PokemonStore<?>> playerStores = cobblemonPatches$collectDirtyStoresForUuid(dirtyStores, ownerUuid);
+      for (PokemonStore<?> target : playerStores) {
+        if (!dirtyStores.contains(target) || !attemptedStores.add(target)) {
           continue;
         }
-
-        UUID ownerUuid = store.getUuid();
-        List<PokemonStore<?>> playerStores = cobblemonPatches$collectDirtyStoresForUuid(self.dirtyStores, ownerUuid);
-        for (int i = 0; i < playerStores.size(); i++) {
-          PokemonStore<?> target = playerStores.get(i);
-          if (!self.dirtyStores.contains(target) || !attemptedStores.add(target)) {
-            continue;
-          }
-          if (CobblemonPatches.getConfig().isDebug()) {
-            CobblemonPatches.LOGGER.info(
-                "Autosaving dirty PokemonStore {} (remaining batch: {})",
-                target.getUuid(),
-                self.cobblemonPatches$pendingBatch.size()
-            );
-          }
-          attemptedThisTick++;
-          try {
-            self.save(target, registryManager);
-          } catch (Exception e) {
-            CobblemonPatches.LOGGER.error(
-                "Failed to autosave PokemonStore {} — keeping dirty flag for retry/logout save",
-                target.getUuid(),
-                e
-            );
-          }
+        if (CobblemonPatches.getConfig().isDebug()) {
+          CobblemonPatches.LOGGER.info(
+              "Autosaving dirty PokemonStore {} (remaining batch: {})",
+              target.getUuid(),
+              cobblemonPatches$pendingBatch.size()
+          );
+        }
+        try {
+          save(target, registryManager);
+        } catch (Exception e) {
+          // Cobblemon clears the flag before its executor accepts the save.
+          dirtyStores.add(target);
+          CobblemonPatches.LOGGER.error(
+              "Failed to autosave PokemonStore {} — keeping dirty flag for retry/logout save",
+              ownerUuid,
+              e
+          );
         }
       }
     }
-
-    cir.setReturnValue(Unit.INSTANCE);
   }
 
   @Unique

@@ -2,11 +2,7 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.battles;
 
 import com.cobblemon.mod.common.Cobblemon;
 import com.cobblemon.mod.common.api.battles.model.PokemonBattle;
-import com.cobblemon.mod.common.api.battles.model.actor.ActorType;
 import com.cobblemon.mod.common.api.battles.model.actor.BattleActor;
-import com.cobblemon.mod.common.api.battles.model.actor.EntityBackedBattleActor;
-import com.cobblemon.mod.common.api.events.CobblemonEvents;
-import com.cobblemon.mod.common.api.events.battles.BattleFledEvent;
 import com.cobblemon.mod.common.battles.actor.PlayerBattleActor;
 import com.cobblemon.mod.common.battles.pokemon.BattlePokemon;
 import com.cobblemon.mod.common.battles.runner.ShowdownService;
@@ -18,15 +14,10 @@ import com.cobblemon.mod.common.pokemon.activestate.SentOutState;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import kotlin.Unit;
-import net.minecraft.ChatFormatting;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.Style;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
-import org.kingpixel.cobblemonpatches.config.ModConfig;
-import org.kingpixel.cobblemonpatches.util.TextUtils;
+import org.kingpixel.cobblemonpatches.battles.WildFleeCheck;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -35,19 +26,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.UUID;
 
-import static com.cobblemon.mod.common.util.LocalizationUtilsKt.battleLang;
-
 /**
  * Hardens {@link PokemonBattle} with re-entrant stop protection, safe Showdown action dispatch,
- * disconnected-player entity cleanup, wild entity removal detection, and configurable inactivity timeout.
+ * disconnected-player entity cleanup, and wild entity removal detection.
  *
  * @author Carlos Varas Alonso
  */
 @Mixin(value = PokemonBattle.class, remap = false)
 public abstract class PokemonBattleMixin {
-
-  @Unique
-  private int inactivityTicks = 0;
 
   @Unique
   private boolean stopping = false;
@@ -167,185 +153,17 @@ public abstract class PokemonBattleMixin {
     }
   }
 
-  /**
-   * Watchdog on battle ticking to detect removed wild entities and check inactivity timeout.
-   *
-   * @param ci callback info
-   */
+  // The native check treats missing wild positions as a flee, even during capture or victory.
+  @WrapWithCondition(
+    method = "tick",
+    at = @At(value = "INVOKE", target = "Lcom/cobblemon/mod/common/api/battles/model/PokemonBattle;checkFlee()V")
+  )
+  private boolean cobblemonPatches$guardWildFlee(PokemonBattle battle) {
+    return WildFleeCheck.shouldCheck(battle);
+  }
+
   @Inject(method = "tick", at = @At("TAIL"))
-  private void watchdogTick(CallbackInfo ci) {
-    PokemonBattle self = (PokemonBattle) (Object) this;
-    if (!self.getStarted() || self.getEnded()) {
-      this.inactivityTicks = 0;
-      return;
-    }
-
-    if (checkWildEntitiesRemoved(self)) {
-      Cobblemon.LOGGER.warn("Wild Pokémon entity removed from world during battle {}. Ending battle safely.", self.getBattleId());
-      PlayerBattleActor playerActor = findAnyPlayer(self.getActors());
-      postBattleFledEvent(self, playerActor);
-      sendFleeMessages(self.getActors());
-      self.setFled(true);
-      self.stop();
-      return;
-    }
-
-    checkInactivityTimeout(self);
-  }
-
-  @Unique
-  private boolean checkWildEntitiesRemoved(PokemonBattle self) {
-    if (!self.isPvW()
-        || self.getEnded()
-        || !self.getDispatches().isEmpty()
-        || !self.getCaptureActions().isEmpty()
-        || isWildDefeated(self)) {
-      return false;
-    }
-
-    boolean foundWildActor = false;
-    for (BattleActor actor : self.getActors()) {
-      if (actor.getType() != ActorType.WILD) {
-        continue;
-      }
-      foundWildActor = true;
-      if (hasPresentWildPokemon(actor)) {
-        return false;
-      }
-    }
-    return foundWildActor;
-  }
-
-  @Unique
-  private boolean hasPresentWildPokemon(BattleActor actor) {
-    if (actor instanceof EntityBackedBattleActor<?> entityActor) {
-      Entity entity = entityActor.getEntity();
-      if (entity != null && !entity.isRemoved()) {
-        return true;
-      }
-    }
-
-    for (BattlePokemon battlePokemon : actor.getPokemonList()) {
-      if (battlePokemon.getHealth() <= 0 || battlePokemon.getGone()) {
-        continue;
-      }
-      Pokemon effected = battlePokemon.getEffectedPokemon();
-      if (effected.getOwnerPlayer() != null) {
-        return true;
-      }
-      PokemonEntity entity = battlePokemon.getEntity();
-      if (entity != null && !entity.isRemoved()) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  @Unique
-  private boolean hasAlivePokemon(BattleActor actor) {
-    for (BattlePokemon pokemon : actor.getPokemonList()) {
-      if (pokemon.getHealth() > 0 && !pokemon.getGone()) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  @Unique
-  private boolean isWildDefeated(PokemonBattle self) {
-    boolean hasWildActor = false;
-    for (BattleActor actor : self.getActors()) {
-      if (actor.getType() == ActorType.WILD) {
-        hasWildActor = true;
-        if (hasAlivePokemon(actor)) {
-          return false;
-        }
-      }
-    }
-    return hasWildActor;
-  }
-
-  @Unique
-  private void checkInactivityTimeout(PokemonBattle self) {
-    ModConfig config = CobblemonPatches.getConfig();
-    int timeoutSeconds = config.getBattleInactivityTimeoutSeconds();
-    if (timeoutSeconds <= 0) {
-      this.inactivityTicks = 0;
-      return;
-    }
-
-    if (!self.getDispatches().isEmpty() || !self.getCaptureActions().isEmpty()) {
-      this.inactivityTicks = 0;
-      return;
-    }
-
-    boolean waitingForInput = false;
-    for (BattleActor actor : self.getActors()) {
-      if (actor.getMustChoose()) {
-        waitingForInput = true;
-        break;
-      }
-    }
-
-    if (waitingForInput) {
-      this.inactivityTicks++;
-      long maxTicks = timeoutSeconds * 20L;
-      if (this.inactivityTicks > maxTicks) {
-        Cobblemon.LOGGER.warn("Battle {} timed out after {}s of total inactivity/lock. Resolving to prevent freeze.", self.getBattleId(), timeoutSeconds);
-        Component timeoutMsg = TextUtils.parse(config.getBattleInactivityTimeoutMessage());
-        self.broadcastChatMessage(timeoutMsg);
-        self.stop();
-        this.inactivityTicks = 0;
-      }
-    } else {
-      this.inactivityTicks = 0;
-    }
-  }
-
-  /**
-   * Finds any player battle actor present among the given actors.
-   *
-   * @param allActors iterable of battle actors
-   * @return player battle actor or null
-   */
-  @Unique
-  private PlayerBattleActor findAnyPlayer(Iterable<BattleActor> allActors) {
-    for (BattleActor actor : allActors) {
-      if (actor instanceof PlayerBattleActor player) return player;
-    }
-    return null;
-  }
-
-  /**
-   * Posts the {@link BattleFledEvent} on the Cobblemon event bus.
-   *
-   * @param battle the fled battle instance
-   * @param player the player battle actor
-   */
-  @Unique
-  private void postBattleFledEvent(PokemonBattle battle, PlayerBattleActor player) {
-    if (player != null) {
-      BattleFledEvent[] events = {new BattleFledEvent(battle, player)};
-      CobblemonEvents.BATTLE_FLED.post(events, e -> Unit.INSTANCE);
-    }
-  }
-
-  /**
-   * Sends the flee localization message to all participating actors.
-   *
-   * @param allActors iterable of battle actors
-   */
-  @Unique
-  private void sendFleeMessages(Iterable<BattleActor> allActors) {
-    Component text = battleLang("flee")
-      .setStyle(Style.EMPTY.withColor(ChatFormatting.YELLOW));
-    for (BattleActor actor : allActors) {
-      if (actor instanceof EntityBackedBattleActor<?> entityActor) {
-        Entity entity = entityActor.getEntity();
-        if (entity != null && !entity.isRemoved()) {
-          entity.sendSystemMessage(text);
-        }
-      }
-    }
+  private void cobblemonPatches$checkMissingWildEntities(CallbackInfo ci) {
+    WildFleeCheck.endIfWildEntitiesMissing((PokemonBattle) (Object) this);
   }
 }

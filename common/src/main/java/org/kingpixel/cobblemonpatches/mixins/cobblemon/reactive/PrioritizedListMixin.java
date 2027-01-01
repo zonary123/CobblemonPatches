@@ -2,7 +2,7 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.reactive;
 
 import com.cobblemon.mod.common.api.PrioritizedList;
 import java.util.ArrayList;
-import org.kingpixel.cobblemonpatches.util.PrioritizedListSnapshot;
+import org.kingpixel.cobblemonpatches.reactive.PrioritizedListSnapshot;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;

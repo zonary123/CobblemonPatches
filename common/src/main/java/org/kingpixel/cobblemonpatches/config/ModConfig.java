@@ -9,45 +9,25 @@ import lombok.Setter;
 @Getter
 @Setter
 public class ModConfig {
-  private boolean debug = false;
-
-  private int battleInactivityTimeoutSeconds = 120;
-
-  private String battleInactivityTimeoutMessage = "&cBattle timed out due to inactivity.";
-
+  private boolean debug;
   private int autosaveStoresPerTick = 2;
 
   private boolean enableTMObtainMethodPatch = true;
-
   private boolean enableTMCraftEventPatch = true;
-
   private boolean disableSaccharineLeavesBonemeal = true;
 
+  // The master switch also controls the individual inventory and book protections.
   private boolean enableDupePatches = true;
-
   private boolean enableTMMachineMenuDupeFix = true;
-
   private boolean enablePokemonHeldItemDupeFix = true;
-
   private boolean enableGravityBlockDupeFix = true;
-
   private boolean enableTripwireDupeFix = true;
-
   private boolean enablePistonDupeFix = true;
-
   private boolean enableHopperDupeFix = true;
-
   private boolean enableDispenserDupeFix = true;
-
   private boolean enableEntityInventoryDupeFix = true;
-
   private boolean enableInventoryPacketDupeFix = true;
-
   private boolean enableBookBanFix = true;
-
-  public ModConfig() {
-    // Default constructor for GSON deserialization
-  }
 
   public boolean isTMMachineMenuDupeFixEnabled() {
     return this.enableDupePatches && this.enableTMMachineMenuDupeFix;

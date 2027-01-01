@@ -17,7 +17,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import org.kingpixel.cobblemonpatches.CobblemonPatches;
-import org.kingpixel.cobblemonpatches.util.TMCraftEventBridge;
+import org.kingpixel.cobblemonpatches.tms.TMCraftEventBridge;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;

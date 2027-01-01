@@ -33,6 +33,7 @@ dependencies {
     neoForge "net.neoforged:neoforge:${rootProject.neoforge_version}"
     modImplementation "dev.architectury:architectury-neoforge:${rootProject.architectury_version}"
     modImplementation "com.cobblemon:neoforge:${rootProject.cobblemon_version}"
+    implementation include("com.github.ben-manes.caffeine:caffeine:${rootProject.caffeine_version}")
 
     common(project(path: ":common", configuration: "namedElements")) { transitive false }
     shadowCommon(project(path: ":common", configuration: "transformProductionNeoForge")) { transitive false }

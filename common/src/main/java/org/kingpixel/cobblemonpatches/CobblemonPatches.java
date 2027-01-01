@@ -1,14 +1,18 @@
 package org.kingpixel.cobblemonpatches;
 
+
+import org.kingpixel.cobblemonpatches.core.OpsUtil;
 import com.cobblemon.mod.common.api.Priority;
 import com.cobblemon.mod.common.api.berry.Berries;
+import dev.architectury.event.events.common.CommandRegistrationEvent;
 import dev.architectury.event.events.common.LifecycleEvent;
 import kotlin.Unit;
 import net.minecraft.server.MinecraftServer;
+import org.kingpixel.cobblemonpatches.command.CobblemonPatchesCommand;
 import org.kingpixel.cobblemonpatches.config.ConfigManager;
 import org.kingpixel.cobblemonpatches.config.ModConfig;
-import org.kingpixel.cobblemonpatches.util.CacheLifecycle;
-import org.kingpixel.cobblemonpatches.util.TMObtainMethodUtils;
+import org.kingpixel.cobblemonpatches.cache.CacheLifecycle;
+import org.kingpixel.cobblemonpatches.tms.TMObtainMethodUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,5 +75,8 @@ public class CobblemonPatches {
       TMObtainMethodUtils.clearIndex();
       CacheLifecycle.onServerStopped();
     });
+    CommandRegistrationEvent.EVENT.register(
+        (dispatcher, registryAccess, selection) -> CobblemonPatchesCommand.register(dispatcher)
+    );
   }
 }

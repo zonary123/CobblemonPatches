@@ -3,7 +3,7 @@ package org.kingpixel.cobblemonpatches.mixins.cobblemon.reactive;
 import com.cobblemon.mod.common.api.events.Cancelable;
 import com.cobblemon.mod.common.api.reactive.CancelableObservable;
 import com.cobblemon.mod.common.api.reactive.ObservableSubscription;
-import org.kingpixel.cobblemonpatches.util.ObservableSubscriptionsAccess;
+import org.kingpixel.cobblemonpatches.reactive.ObservableSubscriptionsAccess;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 

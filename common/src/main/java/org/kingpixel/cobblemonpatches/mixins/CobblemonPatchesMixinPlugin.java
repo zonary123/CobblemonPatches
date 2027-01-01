@@ -28,23 +28,10 @@ public final class CobblemonPatchesMixinPlugin implements IMixinConfigPlugin {
   private static final Logger LOGGER = LoggerFactory.getLogger("Cobblemon Patches");
   private static final String DUPE_PREFIX = "org.kingpixel.cobblemonpatches.mixins.exploits.dupe.";
 
-  private boolean enableDupePatches = true;
-  private boolean enableTMMachineMenuDupeFix = true;
-  private boolean enableGravityBlockDupeFix = true;
-  private boolean enableTripwireDupeFix = true;
-  private boolean enablePistonDupeFix = true;
-  private boolean enableHopperDupeFix = true;
-  private boolean enableDispenserDupeFix = true;
-  private boolean enableEntityInventoryDupeFix = true;
-  private boolean enableInventoryPacketDupeFix = true;
-  private boolean enableBookBanFix = true;
+  private JsonObject flags = new JsonObject();
 
   @Override
   public void onLoad(String mixinPackage) {
-    loadConfigFlags();
-  }
-
-  private void loadConfigFlags() {
     Path configPath = resolveConfigPath();
     if (!Files.exists(configPath)) {
       return;
@@ -52,20 +39,9 @@ public final class CobblemonPatchesMixinPlugin implements IMixinConfigPlugin {
 
     try (Reader reader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
       JsonElement parsed = JsonParser.parseReader(reader);
-      if (parsed == null || !parsed.isJsonObject()) {
-        return;
+      if (parsed.isJsonObject()) {
+        flags = parsed.getAsJsonObject();
       }
-      JsonObject json = parsed.getAsJsonObject();
-      this.enableDupePatches = readBoolean(json, "enableDupePatches", true);
-      this.enableTMMachineMenuDupeFix = readBoolean(json, "enableTMMachineMenuDupeFix", true);
-      this.enableGravityBlockDupeFix = readBoolean(json, "enableGravityBlockDupeFix", true);
-      this.enableTripwireDupeFix = readBoolean(json, "enableTripwireDupeFix", true);
-      this.enablePistonDupeFix = readBoolean(json, "enablePistonDupeFix", true);
-      this.enableHopperDupeFix = readBoolean(json, "enableHopperDupeFix", true);
-      this.enableDispenserDupeFix = readBoolean(json, "enableDispenserDupeFix", true);
-      this.enableEntityInventoryDupeFix = readBoolean(json, "enableEntityInventoryDupeFix", true);
-      this.enableInventoryPacketDupeFix = readBoolean(json, "enableInventoryPacketDupeFix", true);
-      this.enableBookBanFix = readBoolean(json, "enableBookBanFix", true);
     } catch (Exception e) {
       LOGGER.warn("Could not pre-read cobblemonpatches.json in MixinPlugin; using default anti-dupe flags.", e);
     }
@@ -97,12 +73,12 @@ public final class CobblemonPatchesMixinPlugin implements IMixinConfigPlugin {
     return Paths.get("config", "cobblemonpatches.json");
   }
 
-  private static boolean readBoolean(JsonObject json, String key, boolean defaultValue) {
-    JsonElement element = json.get(key);
+  private boolean isEnabled(String key) {
+    JsonElement element = flags.get(key);
     if (element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isBoolean()) {
       return element.getAsBoolean();
     }
-    return defaultValue;
+    return true;
   }
 
   @Override
@@ -116,21 +92,21 @@ public final class CobblemonPatchesMixinPlugin implements IMixinConfigPlugin {
       return true;
     }
 
-    if (!this.enableDupePatches) {
+    if (!isEnabled("enableDupePatches")) {
       LOGGER.info("Skipping anti-dupe mixin {} (enableDupePatches=false)", mixinClassName);
       return false;
     }
 
     String simpleName = mixinClassName.substring(DUPE_PREFIX.length());
     boolean enabled = switch (simpleName) {
-      case "TMMachineBlockMixin" -> this.enableTMMachineMenuDupeFix;
-      case "FallingBlockEntityMixin" -> this.enableGravityBlockDupeFix;
-      case "TripWireHookBlockMixin" -> this.enableTripwireDupeFix;
-      case "PistonBaseBlockMixin" -> this.enablePistonDupeFix;
-      case "HopperBlockEntityMixin" -> this.enableHopperDupeFix;
-      case "DispenserBlockMixin", "DropperBlockMixin", "CrafterBlockMixin" -> this.enableDispenserDupeFix;
-      case "AbstractHorseMixin", "PlayerEntityMixin" -> this.enableEntityInventoryDupeFix;
-      case "ServerGamePacketListenerImplMixin" -> this.enableInventoryPacketDupeFix || this.enableBookBanFix;
+      case "TMMachineBlockMixin" -> isEnabled("enableTMMachineMenuDupeFix");
+      case "FallingBlockEntityMixin" -> isEnabled("enableGravityBlockDupeFix");
+      case "TripWireHookBlockMixin" -> isEnabled("enableTripwireDupeFix");
+      case "PistonBaseBlockMixin" -> isEnabled("enablePistonDupeFix");
+      case "HopperBlockEntityMixin" -> isEnabled("enableHopperDupeFix");
+      case "DispenserBlockMixin", "DropperBlockMixin", "CrafterBlockMixin" -> isEnabled("enableDispenserDupeFix");
+      case "AbstractHorseMixin", "PlayerEntityMixin" -> isEnabled("enableEntityInventoryDupeFix");
+      case "ServerGamePacketListenerImplMixin" -> isEnabled("enableInventoryPacketDupeFix") || isEnabled("enableBookBanFix");
       default -> true;
     };
 

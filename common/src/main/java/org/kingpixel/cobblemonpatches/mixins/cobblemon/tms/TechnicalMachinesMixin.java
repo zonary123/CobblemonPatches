@@ -4,7 +4,7 @@ import com.cobblemon.mod.common.api.tms.TechnicalMachine;
 import com.cobblemon.mod.common.api.tms.TechnicalMachines;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
-import org.kingpixel.cobblemonpatches.util.TMObtainMethodUtils;
+import org.kingpixel.cobblemonpatches.tms.TMObtainMethodUtils;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;

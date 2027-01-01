@@ -160,8 +160,6 @@ Profiling benchmarks conducted on a dedicated 60-player survival server:
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `debug` | `Boolean` | `false` | Enables verbose diagnostic logging in console. |
-| `battleInactivityTimeoutSeconds` | `Integer` | `120` | Battle watchdog timeout in seconds. Set to `0` or `-1` to disable the timeout completely. |
-| `battleInactivityTimeoutMessage` | `String` | `"&cBattle timed out due to inactivity."` | Broadcast chat message sent when a battle times out due to inactivity. Supports color codes (`&`, `§`, hex). |
 | `autosaveStoresPerTick` | `Integer` | `2` | Number of dirty Pokémon stores (party/PC) to serialize per tick to eliminate autosave lag spikes. |
 | `enableTMObtainMethodPatch` | `Boolean` | `true` | Enforces Cobblemon TM obtain method rules and dynamic conditional TM visibility. |
 | `enableTMCraftEventPatch` | `Boolean` | `true` | Emits TM crafting events to CobbleUtils/UltraQuests when installed. |
@@ -187,8 +185,6 @@ Profiling benchmarks conducted on a dedicated 60-player survival server:
 ```json
 {
   "debug": false,
-  "battleInactivityTimeoutSeconds": 120,
-  "battleInactivityTimeoutMessage": "&cBattle timed out due to inactivity.",
   "autosaveStoresPerTick": 2,
   "enableTMObtainMethodPatch": true,
   "enableTMCraftEventPatch": true,

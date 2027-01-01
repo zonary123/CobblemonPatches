@@ -1,7 +1,7 @@
 package org.kingpixel.cobblemonpatches.mixins.async;
 
 import net.minecraft.world.level.entity.PersistentEntitySectionManager;
-import org.kingpixel.cobblemonpatches.PatchesUtil;
+import org.kingpixel.cobblemonpatches.core.PatchesUtil;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
