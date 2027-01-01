@@ -21,6 +21,8 @@ public class ModConfig {
 
   private boolean enableTMCraftEventPatch = true;
 
+  private boolean disableSaccharineLeavesBonemeal = true;
+
   private boolean enableDupePatches = true;
 
   private boolean enableTMMachineMenuDupeFix = true;
